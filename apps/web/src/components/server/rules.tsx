@@ -24,16 +24,26 @@ import {
   Skeleton,
   Switch,
 } from "@craftpanel/ui";
-import { describeAction, describeCondition, type RuleAction, type RuleCondition, type RuleInfo, type RuleInput, type ServerDetail } from "@craftpanel/shared";
+import { describeAction, describeCondition, isHistoryCondition, type RuleAction, type RuleCondition, type RuleHistoryWindowHours, type RuleInfo, type RuleInput, type ServerDetail } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { timeAgo } from "@/lib/format";
 
+const HISTORY_WINDOWS: { hours: RuleHistoryWindowHours; label: string }[] = [
+  { hours: 1, label: "Last 1 hour" },
+  { hours: 6, label: "Last 6 hours" },
+  { hours: 24, label: "Last 24 hours" },
+  { hours: 168, label: "Last 7 days" },
+];
+
 const WHEN: { kind: RuleCondition["kind"]; label: string; make: () => RuleCondition }[] = [
   { kind: "empty", label: "Nobody is online", make: () => ({ kind: "empty" }) },
   { kind: "low-tps", label: "The server lags (low TPS)", make: () => ({ kind: "low-tps", below: 15 }) },
+  { kind: "tps-history", label: "TPS stayed low over time (history)", make: () => ({ kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 }) },
   { kind: "host-memory", label: "The machine runs out of memory", make: () => ({ kind: "host-memory", abovePercent: 90 }) },
+  { kind: "host-memory-history", label: "Machine memory stayed high over time (history)", make: () => ({ kind: "host-memory-history", abovePercent: 85, sharePercent: 20, windowHours: 24 }) },
+  { kind: "host-cpu-history", label: "Machine CPU stayed high over time (history)", make: () => ({ kind: "host-cpu-history", abovePercent: 85, sharePercent: 20, windowHours: 24 }) },
   { kind: "low-disk", label: "Disk space runs low", make: () => ({ kind: "low-disk", belowGb: 5 }) },
   { kind: "uptime", label: "The server has been up for a long time", make: () => ({ kind: "uptime", hours: 24 }) },
 ];
@@ -85,6 +95,12 @@ const STARTERS: Starter[] = [
     title: "Warn about low disk space",
     text: "Sends a notification when less than 5 GB are free. Set up Discord or email under Settings → Notifications.",
     rule: { name: "Low disk space", enabled: true, when: { kind: "low-disk", belowGb: 5 }, forMinutes: 5, onlyIfEmpty: false, then: { kind: "notify", message: "Disk space is running out" } },
+  },
+  {
+    icon: <BellRing />,
+    title: "Alert on sustained lag",
+    text: "Sends a notification when TPS stays below 18 for more than 10 % of the last 24 hours.",
+    rule: { name: "Sustained lag", enabled: true, when: { kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 }, forMinutes: 0, onlyIfEmpty: false, then: { kind: "notify", message: "Server TPS stayed below 18 for more than 10% of the last day" } },
   },
 ];
 
@@ -250,7 +266,34 @@ function RuleEditor({ serverId, draft, onClose }: { serverId: string; draft: Rul
               <Input id="rup" type="number" min={1} max={720} value={when.hours} onChange={(e) => set("when", { kind: "uptime", hours: num(e.target.value) })} />
             </Field>
           )}
-          {when.kind !== "uptime" && (
+          {isHistoryCondition(when) && (
+            <>
+              {when.kind === "tps-history" ? (
+                <Field label="TPS is below" htmlFor="rhtps" help="Checked against stored minute/hour averages across the chosen window.">
+                  <Input id="rhtps" type="number" min={1} max={19.5} step={0.5} value={when.below} onChange={(e) => set("when", { ...when, below: num(e.target.value) })} />
+                </Field>
+              ) : (
+                <Field label={when.kind === "host-memory-history" ? "Machine memory in use above (%)" : "Machine CPU above (%)"} htmlFor="rhpct">
+                  <Input id="rhpct" type="number" min={50} max={99} value={when.abovePercent} onChange={(e) => set("when", { ...when, abovePercent: num(e.target.value) })} />
+                </Field>
+              )}
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="More than (% of window)" htmlFor="rhshare">
+                  <Input id="rhshare" type="number" min={1} max={100} value={when.sharePercent} onChange={(e) => set("when", { ...when, sharePercent: num(e.target.value) })} />
+                </Field>
+                <Field label="Lookback window" htmlFor="rhwin">
+                  <NativeSelect id="rhwin" value={when.windowHours} onChange={(e) => set("when", { ...when, windowHours: Number(e.target.value) as RuleHistoryWindowHours })}>
+                    {HISTORY_WINDOWS.map((opt) => (
+                      <option key={opt.hours} value={opt.hours}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              </div>
+            </>
+          )}
+          {when.kind !== "uptime" && !isHistoryCondition(when) && (
             <Field label="For at least (minutes)" htmlFor="rfor" help={when.kind === "empty" ? "Counted from the moment the server is online with nobody on it, including right after it started." : "The condition has to hold this long without a break. 0 acts right away."}>
               <Input id="rfor" type="number" min={when.kind === "empty" ? 1 : 0} max={1440} value={d.forMinutes} onChange={(e) => set("forMinutes", num(e.target.value))} />
             </Field>

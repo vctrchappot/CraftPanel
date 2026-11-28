@@ -1,5 +1,11 @@
 # Implementation status
 
+## History-based rules and notifications (2026-11-28)
+
+- Rules (Automation tab) now support history-based conditions (`tps-history`, `host-memory-history`, `host-cpu-history`) evaluated by `RuleService` against stored minute/hour buckets from `MonitoringService` over 1 h, 6 h, 24 h or 7 d lookback windows (`sharePercent`, requiring at least 3 known buckets in the window to avoid false alerts on fresh starts). Proxy servers reject `tps-history` alongside `low-tps`. The rule editor adds inputs for threshold, share percentage and window plus a new *"Alert on sustained lag"* template.
+- 🧪 `packages/shared/test/rules.test.ts` (11 cases) and `apps/api/test/rules.test.ts` (9 cases): bucket-share evaluation, minimum-sample guard, window cutoff, human-readable descriptions, and end-to-end notification firing from stored `metric_buckets` and `host_metric_buckets`. Full suite: 562 passed, 10 skipped; typecheck and production build clean.
+- 🟡 Rule editor UI for history conditions not yet verified in Chromium.
+
 ## Host history and server overview (2026-11-28)
 
 - `MonitoringService` now also samples the host machine every 15 s (CPU delta via `os.cpus()`, used/total memory respecting cgroup limits via `detectHost()`, and data-directory disk usage via `freeDiskSpace()`), keeps the last hour in memory, and folds finished minutes into `host_metric_buckets` (migration 0007) at minute (26 h) and hour (31 days) resolutions with the same upsert-merge semantics as `metric_buckets`. Application-backup imports clear `host_metric_buckets` so an old machine's readings are not carried onto a new host. `GET /api/system/metrics?range=1h|24h|7d|30d` returns the host history (including the unwritten current minute) and live resource snapshots for every visible server (`canSee`). The Overview page shows **Host history** charts (CPU, memory, disk over 15 min / 1 h / 24 h / 7 d / 30 d) and an **All servers at a glance** breakdown linking to each server's Performance tab.
