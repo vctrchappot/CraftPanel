@@ -6,9 +6,9 @@ Where CraftPanel stands and what comes next. For what is implemented and how it 
 
 ## Current state (2026-11-28)
 
-**CraftPanel 1.2.0 is released** (2026-11-27): stored performance history (24 h / 7 d / 30 d ranges, sampled without an open dashboard) and recoverable background jobs (Activity → Tasks with restart resume/cleanup), building on 1.1.0's per-server isolation, resource limits, application backups with host moves, player profiles/actions, rules, sleeping servers and AI assistant. Releases v0.1.0–v0.3.0, v1.0.0, v1.1.0 and v1.2.0 are on GitHub; versioning and release governance are formalized in [RELEASING.md](RELEASING.md). No known small issues are open.
+**CraftPanel 1.3.0 is released** (2026-11-28): continuous host history (CPU, memory, disk over 15 min / 1 h / 24 h / 7 d / 30 d), dashboard-wide server resource overview and history-based rules/notifications (`tps-history`, `host-memory-history`, `host-cpu-history`), building on 1.2.0's stored server performance history and recoverable background jobs. Releases v0.1.0–v0.3.0 and v1.0.0–v1.3.0 are on GitHub; versioning and release governance are formalized in [RELEASING.md](RELEASING.md). No known small issues are open.
 
-- **Current phase: persistent monitoring and recoverable background jobs** (section below), the foundation for remote agents and several hosts. Stored server performance history and recoverable jobs shipped in 1.2.0; host history, dashboard-wide server overview and history-based rules/notifications are done (2026-11-28, unreleased); authenticated remote agents and multiple hosts come next.
+- **Persistent monitoring and recoverable background jobs: done (2026-11-28, shipped in 1.2.0 and 1.3.0).** Next in this track: authenticated remote agents (`RuntimeAgent` over the network) and several hosts in one dashboard.
 
 - **Open verification gaps** (not blockers, listed honestly in STATUS.md): an actual Windows host shutdown on a disposable VM; dashboard-triggered updates and concurrent installers on Windows; the `curl | sudo bash` / `irm | iex` path on a physical Pi and a small VPS.
 - **Application backup and host moves: all three stages done (2026-11-17).** Complete and scheduled archives, retention/failure alerts, optional passphrase encryption and server-backup history, and first-run upload restoration. Verified with real Paper into installed Linux x64/ARM64 and Windows services; browser tests pass on both Linux architectures. Later: S3/USB destinations and pull-based moves. See STATUS.md.
@@ -97,11 +97,12 @@ Not in scope: Java runtimes (downloaded again), Minecraft jars and libraries (do
 - [x] Application backup and host migration, first stage (2026-11-16, see "Application backup and host moves" below).
 - [x] Application backups on a schedule with retention and failure notifications, installed-service restore evidence (stage 2).
 - [x] Restore from the first-run screen and a passphrase for the archive (stage 3).
-- [ ] Add persistent monitoring and recoverable background jobs (in progress, see the next section), then authenticated remote agents and multiple hosts.
+- [x] Add persistent monitoring and recoverable background jobs (done 2026-11-28, shipped in 1.2.0 and 1.3.0; see the next section).
+- [ ] Add authenticated remote agents and multiple hosts.
 
 Database recovery is a foundation for failed-update handling, not full world rollback or a general downgrade mechanism. Existing TOTP, per-server roles and session controls remain in place; SSO and scoped automation credentials can follow the runtime and recovery work.
 
-### Persistent monitoring and recoverable background jobs (in progress)
+### Persistent monitoring and recoverable background jobs (done)
 
 User outcome: how a server ran over the last days is visible after any restart, and long operations (installs, switches, backups, imports, pre-generation) show their state, survive a dashboard restart or end with a clear result instead of vanishing. Both are needed before remote agents can run work on other hosts.
 
