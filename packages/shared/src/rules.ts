@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { HostMetricBucket, MetricBucket } from "./types";
 
 /**
  * Rules: "when this holds for a while, do that". A rule watches one server. Conditions that run out again
@@ -8,6 +9,13 @@ import { z } from "zod";
 export const RULE_MAX_PER_SERVER = 20;
 /** A rule never fires twice within this time, so a condition that stays true after a restart can't loop. */
 export const RULE_MIN_GAP_MS = 10 * 60_000;
+/** Supported lookback windows (in hours) for history-based conditions. */
+export const RULE_HISTORY_WINDOWS = [1, 6, 24, 168] as const;
+export type RuleHistoryWindowHours = (typeof RULE_HISTORY_WINDOWS)[number];
+/** Minimum known buckets in the window before a history rule can fire (avoids false alerts on fresh starts). */
+export const RULE_HISTORY_MIN_BUCKETS = 3;
+
+const historyWindowSchema = z.union([z.literal(1), z.literal(6), z.literal(24), z.literal(168)]);
 
 export const ruleConditionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("empty") }),
@@ -15,6 +23,9 @@ export const ruleConditionSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("host-memory"), abovePercent: z.number().int().min(50).max(99) }),
   z.object({ kind: z.literal("low-disk"), belowGb: z.number().min(0.5).max(1000) }),
   z.object({ kind: z.literal("uptime"), hours: z.number().min(1).max(720) }),
+  z.object({ kind: z.literal("tps-history"), below: z.number().min(1).max(19.5), sharePercent: z.number().min(1).max(100), windowHours: historyWindowSchema }),
+  z.object({ kind: z.literal("host-memory-history"), abovePercent: z.number().int().min(50).max(99), sharePercent: z.number().min(1).max(100), windowHours: historyWindowSchema }),
+  z.object({ kind: z.literal("host-cpu-history"), abovePercent: z.number().int().min(50).max(99), sharePercent: z.number().min(1).max(100), windowHours: historyWindowSchema }),
 ]);
 
 export const ruleActionSchema = z.discriminatedUnion("kind", [
@@ -56,12 +67,57 @@ export interface RuleInfo extends RuleInput {
   createdAt: number;
 }
 
+export type RuleHistoryCondition = Extract<RuleCondition, { kind: "tps-history" | "host-memory-history" | "host-cpu-history" }>;
+
+export function isHistoryCondition(w: RuleCondition): w is RuleHistoryCondition {
+  return w.kind === "tps-history" || w.kind === "host-memory-history" || w.kind === "host-cpu-history";
+}
+
 export interface RuleSnapshot {
   players: number;
   tps: number | null;
   hostMemoryPercent: number | null;
   diskFreeGb: number | null;
   uptimeMs: number | null;
+  /** Pre-evaluated result for history-based conditions (computed from stored metric buckets). */
+  historyMet?: boolean;
+}
+
+/**
+ * Evaluates a history-based condition against stored metric buckets inside the requested lookback window.
+ * Returns whether more than `sharePercent`% of known buckets breached the threshold (requiring at least `minBuckets`).
+ */
+export function evaluateHistoryCondition(
+  w: RuleHistoryCondition,
+  data: { serverBuckets?: MetricBucket[]; hostBuckets?: HostMetricBucket[] },
+  now: number,
+  minBuckets = RULE_HISTORY_MIN_BUCKETS,
+): { met: boolean; sharePercent: number | null; samples: number } {
+  const from = now - w.windowHours * 3_600_000;
+  let total = 0;
+  let breached = 0;
+  if (w.kind === "tps-history") {
+    for (const b of data.serverBuckets ?? []) {
+      if (b.ts < from || b.tpsAvg === null) continue;
+      total++;
+      if (b.tpsAvg < w.below) breached++;
+    }
+  } else if (w.kind === "host-memory-history") {
+    for (const b of data.hostBuckets ?? []) {
+      if (b.ts < from || b.memoryUsedAvg === null || !b.memoryTotalBytes) continue;
+      total++;
+      if ((b.memoryUsedAvg / b.memoryTotalBytes) * 100 > w.abovePercent) breached++;
+    }
+  } else {
+    for (const b of data.hostBuckets ?? []) {
+      if (b.ts < from || b.cpuAvg === null) continue;
+      total++;
+      if (b.cpuAvg > w.abovePercent) breached++;
+    }
+  }
+  if (total < minBuckets) return { met: false, sharePercent: null, samples: total };
+  const sharePercent = (breached / total) * 100;
+  return { met: sharePercent > w.sharePercent, sharePercent, samples: total };
 }
 
 /** Unknown readings (null) never satisfy a condition: a missing TPS must not stop a server. */
@@ -79,6 +135,10 @@ export function conditionMet(rule: Pick<RuleInput, "when" | "onlyIfEmpty">, snap
       return snap.diskFreeGb !== null && snap.diskFreeGb < w.belowGb;
     case "uptime":
       return snap.uptimeMs !== null && snap.uptimeMs > w.hours * 3600_000;
+    case "tps-history":
+    case "host-memory-history":
+    case "host-cpu-history":
+      return snap.historyMet === true;
   }
 }
 
@@ -116,6 +176,8 @@ export function ruleProblem(rule: RuleInput): string | null {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+const windowLabel = (hours: RuleHistoryWindowHours) => (hours === 168 ? "7 days" : plural(hours, "hour"));
+
 export function describeCondition(rule: Pick<RuleInput, "when" | "forMinutes" | "onlyIfEmpty">): string {
   const w = rule.when;
   const base =
@@ -123,8 +185,11 @@ export function describeCondition(rule: Pick<RuleInput, "when" | "forMinutes" | 
     : w.kind === "low-tps" ? `TPS is below ${w.below}`
     : w.kind === "host-memory" ? `Machine memory is above ${w.abovePercent} %`
     : w.kind === "low-disk" ? `Free disk space is below ${w.belowGb} GB`
-    : `The server has been running for ${plural(w.hours, "hour")}`;
-  const hold = w.kind === "uptime" || rule.forMinutes === 0 ? "" : ` for ${plural(rule.forMinutes, "minute")}`;
+    : w.kind === "uptime" ? `The server has been running for ${plural(w.hours, "hour")}`
+    : w.kind === "tps-history" ? `TPS is below ${w.below} for more than ${w.sharePercent} % of the last ${windowLabel(w.windowHours)}`
+    : w.kind === "host-memory-history" ? `Machine memory is above ${w.abovePercent} % for more than ${w.sharePercent} % of the last ${windowLabel(w.windowHours)}`
+    : `Machine CPU is above ${w.abovePercent} % for more than ${w.sharePercent} % of the last ${windowLabel(w.windowHours)}`;
+  const hold = w.kind === "uptime" || isHistoryCondition(w) || rule.forMinutes === 0 ? "" : ` for ${plural(rule.forMinutes, "minute")}`;
   return `${base}${hold}${rule.onlyIfEmpty && w.kind !== "empty" ? ", and nobody is online" : ""}`;
 }
 

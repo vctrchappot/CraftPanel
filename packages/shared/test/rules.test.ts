@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { conditionMet, describeAction, describeCondition, IDLE_RUN, isReversible, ruleProblem, ruleSchema, stepRule, type RuleInput, type RuleSnapshot } from "../src/rules";
+import { conditionMet, describeAction, describeCondition, evaluateHistoryCondition, IDLE_RUN, isReversible, ruleProblem, ruleSchema, stepRule, type RuleInput, type RuleSnapshot } from "../src/rules";
+import type { HostMetricBucket, MetricBucket } from "../src/types";
 
 const snap = (patch: Partial<RuleSnapshot> = {}): RuleSnapshot => ({ players: 0, tps: 20, hostMemoryPercent: 40, diskFreeGb: 50, uptimeMs: 3600_000, ...patch });
 const rule = (patch: Partial<RuleInput> = {}): RuleInput => ruleSchema.parse({ name: "r", when: { kind: "empty" }, forMinutes: 10, then: { kind: "stop" }, ...patch });
@@ -89,6 +90,39 @@ describe("rule definitions", () => {
     expect(describeCondition(rule())).toBe("Nobody is online for 10 minutes");
     expect(describeCondition(rule({ when: { kind: "low-tps", below: 12 }, forMinutes: 1, onlyIfEmpty: true }))).toBe("TPS is below 12 for 1 minute, and nobody is online");
     expect(describeCondition(rule({ when: { kind: "uptime", hours: 24 }, forMinutes: 0 }))).toBe("The server has been running for 24 hours");
+    expect(describeCondition(rule({ when: { kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 }, forMinutes: 0 }))).toBe("TPS is below 18 for more than 10 % of the last 24 hours");
+    expect(describeCondition(rule({ when: { kind: "host-memory-history", abovePercent: 85, sharePercent: 20, windowHours: 6 }, forMinutes: 0 }))).toBe("Machine memory is above 85 % for more than 20 % of the last 6 hours");
+    expect(describeCondition(rule({ when: { kind: "host-cpu-history", abovePercent: 90, sharePercent: 25, windowHours: 168 }, forMinutes: 0 }))).toBe("Machine CPU is above 90 % for more than 25 % of the last 7 days");
     expect(describeAction({ kind: "stop", warnSeconds: 0, wake: true })).toBe("stop the server and wake it when a player connects");
+  });
+
+  it("evaluates history conditions by share of buckets in the window", () => {
+    const now = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const min = 60_000;
+    const mk = (agoMin: number, tpsAvg: number | null): MetricBucket => ({
+      ts: now - agoMin * min,
+      cpuAvg: null, cpuMax: null, memoryAvg: null, memoryMax: null,
+      tpsAvg, tpsMin: tpsAvg, msptAvg: null, msptMax: null, playersAvg: null, playersMax: null,
+    });
+    // Fewer than 3 known buckets never fires.
+    expect(evaluateHistoryCondition({ kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 }, { serverBuckets: [mk(1, 10), mk(2, 10)] }, now).met).toBe(false);
+    // 2 of 10 buckets below 18 = 20% > 10% -> met; old bucket outside window is ignored.
+    const serverBuckets = [
+      mk(1500, 5), // older than 24h
+      mk(10, 16), mk(9, 17),
+      mk(8, 20), mk(7, 20), mk(6, 20), mk(5, 20), mk(4, 20), mk(3, 20), mk(2, 20), mk(1, 20),
+    ];
+    expect(evaluateHistoryCondition({ kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 }, { serverBuckets }, now)).toEqual({ met: true, sharePercent: 20, samples: 10 });
+    expect(evaluateHistoryCondition({ kind: "tps-history", below: 18, sharePercent: 25, windowHours: 24 }, { serverBuckets }, now)).toEqual({ met: false, sharePercent: 20, samples: 10 });
+
+    const mkHost = (agoMin: number, cpuAvg: number, memUsedGb: number): HostMetricBucket => ({
+      ts: now - agoMin * min,
+      cpuAvg, cpuMax: cpuAvg,
+      memoryUsedAvg: memUsedGb * 1024 ** 3, memoryUsedMax: memUsedGb * 1024 ** 3, memoryTotalBytes: 16 * 1024 ** 3,
+      diskUsedAvg: null, diskUsedMax: null, diskTotalBytes: null,
+    });
+    const hostBuckets = [mkHost(4, 92, 15), mkHost(3, 91, 15), mkHost(2, 40, 8), mkHost(1, 30, 8)];
+    expect(evaluateHistoryCondition({ kind: "host-memory-history", abovePercent: 85, sharePercent: 40, windowHours: 1 }, { hostBuckets }, now)).toEqual({ met: true, sharePercent: 50, samples: 4 });
+    expect(evaluateHistoryCondition({ kind: "host-cpu-history", abovePercent: 85, sharePercent: 60, windowHours: 1 }, { hostBuckets }, now)).toEqual({ met: false, sharePercent: 50, samples: 4 });
   });
 });
