@@ -227,6 +227,51 @@ describe("rules", () => {
     expect((await ctx.activity.list({ serverId: id, limit: 10 })).map((e) => e.kind)).toContain("rule.failed");
   });
 
+  it("evaluates history-based rules against stored server and host buckets", async () => {
+    await reset();
+    const sent: { title: string; message: string }[] = [];
+    const notifySpy = vi.spyOn(ctx.notifications, "send").mockImplementation(async (n) => {
+      sent.push({ title: n.title, message: n.message });
+      return [{ channel: "discord", ok: true }];
+    });
+    try {
+      await create({
+        name: "Daily lag",
+        when: { kind: "tps-history", below: 18, sharePercent: 10, windowHours: 24 },
+        forMinutes: 0,
+        then: { kind: "notify", message: "Sustained low TPS" },
+      });
+      await create({
+        name: "High host RAM",
+        when: { kind: "host-memory-history", abovePercent: 85, sharePercent: 25, windowHours: 1 },
+        forMinutes: 0,
+        then: { kind: "notify", message: "Host memory stayed high" },
+      });
+
+      const now = Date.now();
+      const base = now - 10 * MIN;
+      // 4 minute buckets: 2 below 18 TPS (50% > 10%)
+      for (let i = 0; i < 4; i++) {
+        ctx.monitoring.record(id, { ts: base + i * MIN, cpuPercent: 20, memoryBytes: 1000, tps: i < 2 ? 15 : 20, mspt: 20, uptimeMs: 1, playersOnline: 1 });
+        ctx.monitoring.recordHost({
+          ts: base + i * MIN,
+          cpuPercent: 30,
+          memoryUsedBytes: (i < 2 ? 15 : 6) * 1024 ** 3,
+          memoryTotalBytes: 16 * 1024 ** 3,
+          diskUsedBytes: 100 * 1024 ** 3,
+          diskTotalBytes: 500 * 1024 ** 3,
+        });
+      }
+      await ctx.monitoring.flush(true);
+      await tick(now);
+      expect(sent.map((n) => n.title)).toEqual(["Rule “Daily lag”", "Rule “High host RAM”"]);
+      expect(sent[0]!.message).toContain("tps is below 18 for more than 10 % of the last 24 hours");
+      expect(sent[1]!.message).toContain("machine memory is above 85 % for more than 25 % of the last 1 hour");
+    } finally {
+      notifySpy.mockRestore();
+    }
+  });
+
   it("forgets a server's rules and its sleep when the server is deleted", async () => {
     await reset();
     await create({ name: "Sleep", when: { kind: "empty" }, forMinutes: 1, then: { kind: "stop", warnSeconds: 0, wake: true } });

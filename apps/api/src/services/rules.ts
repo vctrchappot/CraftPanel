@@ -8,7 +8,9 @@ import {
   conditionMet,
   describeAction,
   describeCondition,
+  evaluateHistoryCondition,
   IDLE_RUN,
+  isHistoryCondition,
   isReversible,
   notFound,
   RULE_MAX_PER_SERVER,
@@ -17,6 +19,9 @@ import {
   ruleSchema,
   SOFTWARE_INFO,
   stepRule,
+  type HostMetricBucket,
+  type MetricBucket,
+  type RuleHistoryCondition,
   type RuleInfo,
   type RuleInput,
   type RuleRun,
@@ -27,6 +32,7 @@ import type { z } from "zod";
 import type { ActivityService, Actor } from "./activity";
 import type { BackupService } from "./backups";
 import type { MapService } from "./map";
+import type { MonitoringService } from "./monitoring";
 import type { NotificationService } from "./notifications";
 import type { ServerService } from "./servers";
 import { SleepListener } from "./sleep-listener";
@@ -57,6 +63,7 @@ export class RuleService {
     private maps: MapService,
     private notifications: NotificationService,
     private activity: ActivityService,
+    private monitoring?: MonitoringService,
   ) {
     // A manual start (or any other) has to find the port free.
     servers.hooks.prepareStart.push((id) => this.disarm(id));
@@ -111,7 +118,7 @@ export class RuleService {
     const row = await this.servers.row(serverId);
     const problem = ruleProblem(input);
     if (problem) throw badRequest(problem);
-    if (SOFTWARE_INFO[row.software].proxy && input.when.kind === "low-tps") throw badRequest("A proxy doesn't tick, so it has no TPS to watch");
+    if (SOFTWARE_INFO[row.software].proxy && (input.when.kind === "low-tps" || input.when.kind === "tps-history")) throw badRequest("A proxy doesn't tick, so it has no TPS to watch");
   }
 
   async create(serverId: string, input: z.output<typeof ruleSchema>, actor: Actor): Promise<RuleInfo> {
@@ -229,10 +236,27 @@ export class RuleService {
     }
   }
 
+  private async historyMet(serverId: string, w: RuleHistoryCondition, now: number): Promise<boolean> {
+    if (!this.monitoring) return false;
+    const range = w.windowHours === 168 ? "7d" : "24h";
+    if (w.kind === "tps-history") {
+      const h = await this.monitoring.history(serverId, range);
+      const serverBuckets: MetricBucket[] = h.range === "1h" ? [] : h.buckets;
+      return evaluateHistoryCondition(w, { serverBuckets }, now).met;
+    }
+    const h = await this.monitoring.hostHistory(range);
+    const hostBuckets: HostMetricBucket[] = h.range === "1h" ? [] : h.buckets;
+    return evaluateHistoryCondition(w, { hostBuckets }, now).met;
+  }
+
   private async evaluate(row: ServerRow, r: Row, def: RuleInput, snap: RuleSnapshot, now: number) {
     if (this.busy.has(r.id)) return;
     const before = this.runs.get(r.id) ?? (r.active ? { since: now, fired: true } : IDLE_RUN);
-    const step = stepRule(before, conditionMet(def, snap), now, def.forMinutes * 60_000);
+    const evalSnap: RuleSnapshot = isHistoryCondition(def.when)
+      ? { ...snap, historyMet: await this.historyMet(row.id, def.when, now) }
+      : snap;
+    const holdMs = isHistoryCondition(def.when) || def.when.kind === "uptime" ? 0 : def.forMinutes * 60_000;
+    const step = stepRule(before, conditionMet(def, evalSnap), now, holdMs);
     // A restart that fired a moment ago waits, so a condition that outlasts the restart can't make it loop.
     if (step.fire && def.then.kind === "restart" && r.lastTriggeredAt && now - r.lastTriggeredAt < RULE_MIN_GAP_MS) {
       this.runs.set(r.id, { since: step.run.since, fired: false });

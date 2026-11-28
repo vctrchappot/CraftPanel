@@ -7,6 +7,7 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 ## Unreleased
 
 ### Added
+- History-based rules and notifications (Automation tab): rules can now trigger on stored performance history over the last 1 hour, 6 hours, 24 hours or 7 days — for example *"TPS is below 18 for more than 10 % of the last 24 hours"*, or sustained high host memory/CPU usage — with a new *"Alert on sustained lag"* template. API: rule condition kinds `tps-history`, `host-memory-history` and `host-cpu-history` (`sharePercent`, `windowHours`).
 - Host history and server overview: CraftPanel now continuously samples the host machine's CPU, memory and data-directory disk usage (even when no server is running or dashboard is open) and stores minute averages for 26 hours and hourly averages for 31 days. The Overview page shows **Host history** charts over 15 minutes, 1 hour, 24 hours, 7 days and 30 days alongside an **All servers at a glance** resource breakdown (status, players, CPU, memory and TPS for every visible server). Application-backup imports clear the old host's machine metrics. API: `GET /api/system/metrics?range=1h|24h|7d|30d`.
 
 ## 1.2.0 – 2026-11-27
