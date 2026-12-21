@@ -1,6 +1,7 @@
 import type { Readable } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import type { HostChoice } from "@craftpanel/shared";
 import { actorOf, noContent, requirePermission, type AppContext } from "../context";
 import { TRANSFER_HEADER } from "../services/agent-transfers";
 import { parse } from "../validate";
@@ -39,6 +40,14 @@ export async function hostRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get("/api/hosts", async (req) => {
     requirePermission(req, "app.configure");
     return ctx.hosts.list();
+  });
+
+  /** Hosts a new server can be placed on (for the "Create a server" wizard). */
+  app.get("/api/hosts/available", async (req): Promise<HostChoice[]> => {
+    requirePermission(req, "server.create");
+    return (await ctx.hosts.list())
+      .filter((h) => h.enabled && h.status === "online")
+      .map((h) => ({ id: h.id, name: h.name, kind: h.kind, hostInfo: h.hostInfo }));
   });
 
   app.post("/api/hosts", async (req, reply) => {

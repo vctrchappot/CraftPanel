@@ -3,8 +3,8 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createZip, extractZip, verifyZip } from "@craftpanel/backup";
-import { getProvider, JavaManager } from "@craftpanel/minecraft-providers";
-import { isPortAvailable } from "@craftpanel/network";
+import { getProvider, inspectJava, isJavaCompatible, JavaManager } from "@craftpanel/minecraft-providers";
+import { isPortAvailable, lanAddresses } from "@craftpanel/network";
 import {
   AGENT_MAX_FRAME_BYTES,
   AGENT_PROTOCOL,
@@ -28,6 +28,7 @@ import {
 import { AppError, CRAFTPANEL_VERSION, type HostMetrics, type ServerSoftware } from "@craftpanel/shared";
 import { openAgentClientSocket, pinnedJsonPost, pinnedStreamDownload, pinnedStreamUpload, type AgentClientSocket } from "./pinned-ws";
 import { SleepListener } from "./sleep-listener";
+import { isBackupExcluded } from "./backup-rules";
 
 export interface AgentIdentityFile {
   panelUrl: string;
@@ -555,6 +556,7 @@ export class RemoteAgentDaemon {
       case "fs.register": {
         const sid = reqId();
         await this.registerServerDir(sid, String(call.directory ?? ""));
+        await fsp.mkdir(this.serverDirs.get(sid)!, { recursive: true });
         return null;
       }
       case "fs.list":
@@ -585,6 +587,44 @@ export class RemoteAgentDaemon {
         const sb = this.sandbox(reqId());
         return directorySize(await sb.resolve(String(call.path ?? "")));
       }
+      case "fs.destroy": {
+        // Removes a whole server directory, only when CraftPanel created it (marker file present).
+        const sid = reqId();
+        const dir = this.serverDirs.get(sid);
+        if (!dir) return null;
+        try {
+          await fsp.access(path.join(dir, ".craftpanel"));
+        } catch {
+          throw new AppError(400, "bad_request", "The server directory was not created by CraftPanel; refusing to delete files");
+        }
+        await fsp.rm(dir, { recursive: true, force: true });
+        this.serverDirs.delete(sid);
+        await this.saveServerDirs();
+        return null;
+      }
+      case "fs.pushToPanel": {
+        const sb = this.sandbox(reqId());
+        const abs = await sb.resolve(String(call.path ?? ""));
+        const urlPath = String(call.urlPath ?? "");
+        if (!urlPath.startsWith("/api/agent/transfers/")) throw new AppError(400, "invalid_transfer", "Invalid transfer endpoint");
+        await this.opts.runtime.share(id, String(call.path ?? "")).catch(() => undefined);
+        return pinnedStreamUpload(`${this.opts.panelUrl}${urlPath}`, abs, String(call.token ?? ""), { pinSha256: this.opts.pinSha256 });
+      }
+      case "fs.pullFromPanel": {
+        const sb = this.sandbox(reqId());
+        const abs = await sb.resolve(String(call.path ?? ""));
+        const urlPath = String(call.urlPath ?? "");
+        if (!urlPath.startsWith("/api/agent/transfers/")) throw new AppError(400, "invalid_transfer", "Invalid transfer endpoint");
+        return pinnedStreamDownload(`${this.opts.panelUrl}${urlPath}`, abs, String(call.token ?? ""), {
+          pinSha256: this.opts.pinSha256,
+          expectedSha256: typeof call.expectedSha256 === "string" ? call.expectedSha256 : null,
+          maxBytes: typeof call.maxBytes === "number" ? call.maxBytes : undefined,
+        });
+      }
+
+      // ---- host layout -----------------------------------------------------------
+      case "host.layout":
+        return { serversDir: dataLayout(this.opts.dataDir).servers, dataDir: path.resolve(this.opts.dataDir), platform: process.platform };
 
       // ---- telemetry & network ---------------------------------------------------
       case "telemetry.hostInfo":
@@ -597,6 +637,8 @@ export class RemoteAgentDaemon {
       }
       case "telemetry.sample":
         return this.sampleHostMetrics();
+      case "network.addresses":
+        return lanAddresses();
       case "network.isPortAvailable":
         return isPortAvailable(Number(call.port), typeof call.host === "string" ? call.host : undefined);
 
@@ -628,6 +670,18 @@ export class RemoteAgentDaemon {
         const major = Number(call.major);
         if (!Number.isInteger(major) || major < 8 || major > 40) throw new AppError(400, "invalid_java", "Java major version must be between 8 and 40");
         return this.java.install(major);
+      }
+      case "install.ensureJava": {
+        const major = Number(call.major);
+        if (!Number.isInteger(major) || major < 8 || major > 40) throw new AppError(400, "invalid_java", "Java major version must be between 8 and 40");
+        const preferred = typeof call.preferred === "string" && call.preferred ? call.preferred : null;
+        if (preferred) {
+          const info = await inspectJava(preferred);
+          if (info && isJavaCompatible(major, info.major)) return { path: preferred };
+        }
+        const found = await this.java.findCompatible(major);
+        if (found) return { path: found.path };
+        return { path: (await this.java.install(major)).path };
       }
       case "install.server": {
         const sid = reqId();
@@ -688,7 +742,7 @@ export class RemoteAgentDaemon {
             const result = await createZip({
               sourceDir: srvDir,
               destination,
-              exclude: (rel) => excludeSet.has(rel) || rel === "session.lock",
+              exclude: (rel) => excludeSet.has(rel) || isBackupExcluded(rel),
               onProgress: (p) => progress("Creating archive", p.totalBytes ? 15 + Math.round((p.bytesProcessed / p.totalBytes) * 80) : null),
             });
             progress("Completed", 100);
@@ -741,12 +795,13 @@ export class RemoteAgentDaemon {
             });
             progress("Applying files", 85);
             await fsp.mkdir(srvDir, { recursive: true });
+            // Same rules as a local restore: the server jar, libraries and CraftPanel's marker stay in place.
             for (const existing of await fsp.readdir(srvDir)) {
-              if (existing === ".craftpanel") continue;
+              if (isBackupExcluded(existing)) continue;
               await fsp.rm(path.join(srvDir, existing), { recursive: true, force: true });
             }
             for (const entry of await fsp.readdir(staging)) {
-              if (entry === ".craftpanel") continue;
+              if (isBackupExcluded(entry)) continue;
               await fsp.rename(path.join(staging, entry), path.join(srvDir, entry));
             }
             progress("Restored", 100);
@@ -755,6 +810,13 @@ export class RemoteAgentDaemon {
             await fsp.rm(staging, { recursive: true, force: true }).catch(() => undefined);
           }
         });
+      }
+      case "backup.pushToPanel": {
+        const sid = reqId();
+        const file = path.join(dataLayout(this.opts.dataDir).backups, sid, safeBackupName(call.filename));
+        const urlPath = String(call.urlPath ?? "");
+        if (!urlPath.startsWith("/api/agent/transfers/")) throw new AppError(400, "invalid_transfer", "Invalid transfer endpoint");
+        return pinnedStreamUpload(`${this.opts.panelUrl}${urlPath}`, file, String(call.token ?? ""), { pinSha256: this.opts.pinSha256 });
       }
       case "backup.delete": {
         const sid = reqId();

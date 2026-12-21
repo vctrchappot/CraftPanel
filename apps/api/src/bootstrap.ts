@@ -30,6 +30,7 @@ import { recoverSetupRestores } from "./setup-restore-transaction";
 import { HostRegistry, LocalHostClient } from "./services/hosts";
 import { HostHub } from "./services/host-hub";
 import { AgentTransferService } from "./services/agent-transfers";
+import { RoutingRuntimeAgent } from "./services/routing-agent";
 
 /** Wire up persistence, runtime and services. Does not start listening. */
 export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch } = {}): Promise<AppContext> {
@@ -47,6 +48,8 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const agent = opts.agent ?? new LocalAgent();
   const hosts = new HostRegistry(db, new LocalHostClient(agent, L.root));
   await hosts.ensureLocalHost();
+  await hosts.list();
+  const routing = new RoutingRuntimeAgent(agent, hosts);
   const hostHub = new HostHub(db, hosts);
   const transfers = new AgentTransferService();
   const java = new JavaManager(L.java, L.tmp);
@@ -58,9 +61,9 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   } : undefined);
   const sessions = new SessionStore(db, config.sessionTtlMs, async () => (await settings.get()).twoFactorRoles);
   const jobs = new JobService(db, hub);
-  const servers = new ServerService(db, agent, hub, activity, java, config, settings, jobs, runtimeAccess(opts.installRoot, agent));
+  const servers = new ServerService(db, routing, hub, activity, java, config, settings, jobs, runtimeAccess(opts.installRoot, agent), hosts, transfers);
   servers.hooks.deleted.push((id) => jobs.forgetServer(id));
-  const backups = new BackupService(db, servers, hub, activity, settings, config, jobs);
+  const backups = new BackupService(db, servers, hub, activity, settings, config, jobs, hosts, transfers);
   const appBackups = new AppBackupService(database, servers, backups, activity, settings, config, jobs);
   const schedules = new ScheduleService(db, servers, backups, activity, settings, appBackups);
   const game = new GameService(db, servers, activity, config);
@@ -70,7 +73,10 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const notifications = new NotificationService(settings, updates);
   const monitoring = new MonitoringService(db, servers, L.root, Date.now, hosts);
   hostHub.onHostMetrics((hostId, metrics) => monitoring.recordHost(metrics, hostId));
-  hostHub.onJobProgress((hostId, msg) => void jobs.recordRemoteProgress(hostId, msg).catch(() => undefined));
+  hostHub.onJobProgress((hostId, msg) => {
+    void jobs.recordRemoteProgress(hostId, msg).catch(() => undefined);
+    servers.onRemoteJobProgress(msg);
+  });
   const rules = new RuleService(db, servers, backups, maps, notifications, activity, monitoring, hosts);
   activity.listen((event, serverName) => notifications.onEvent(event, serverName));
   const assistant = new AssistantService({ settings, sessions, servers, game, backups, schedules, activity, hub }, opts.assistantFetch);

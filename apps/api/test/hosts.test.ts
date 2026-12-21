@@ -31,7 +31,7 @@ function fakeRemoteHost(id: string): HostClient {
       diskSpace: async () => ({ total: 128_000_000_000, free: 64_000_000_000 }),
       sample: async () => sample(Date.now(), 12, 2_000_000_000, 8_000_000_000),
     },
-    network: { isPortAvailable: async () => true },
+    network: { isPortAvailable: async () => true, addresses: async () => [] },
     sandbox: () => { throw new Error("not implemented"); },
   };
 }

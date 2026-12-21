@@ -243,12 +243,11 @@ export class MonitoringService {
   // renews them on reconnect) and the next connection event syncs again. These run inside event listeners,
   // where an exception would end the dashboard process.
   private syncAll() {
-    if (!this.servers.agent.connected) return;
     for (const id of new Set([...this.servers.agent.serverIds(), ...this.watching.keys()])) this.sync(id);
   }
 
   private sync(id: string) {
-    if (!this.servers.agent.connected) return;
+    if (!this.servers.agent.connectedFor(id)) return;
     const want = this.servers.agent.isRunning(id);
     if (want && !this.watching.has(id)) this.watching.set(id, this.servers.agent.watch(id));
     else if (!want) this.unwatch(id);

@@ -10,6 +10,7 @@ import {
   describeCondition,
   evaluateHistoryCondition,
   IDLE_RUN,
+  LOCAL_HOST_ID,
   isHistoryCondition,
   isReversible,
   notFound,
@@ -36,6 +37,7 @@ import type { MonitoringService } from "./monitoring";
 import type { NotificationService } from "./notifications";
 import type { ServerService } from "./servers";
 import type { HostRegistry } from "./hosts";
+import type { RemoteHostClient } from "./host-hub";
 import { SleepListener } from "./sleep-listener";
 
 type Row = typeof rules.$inferSelect;
@@ -121,6 +123,9 @@ export class RuleService {
     const problem = ruleProblem(input);
     if (problem) throw badRequest(problem);
     if (SOFTWARE_INFO[row.software].proxy && (input.when.kind === "low-tps" || input.when.kind === "tps-history")) throw badRequest("A proxy doesn't tick, so it has no TPS to watch");
+    // Sleeping stands a listener on the dashboard machine's port, and the map renderer is a plugin on the server's own disk.
+    if (row.hostId !== LOCAL_HOST_ID && ((input.then.kind === "stop" && input.then.wake) || input.then.kind === "pause-map"))
+      throw badRequest("This action isn't available for a server on a remote host yet", "Stopping, restarting, commands, announcements, backups and notifications work there.");
   }
 
   async create(serverId: string, input: z.output<typeof ruleSchema>, actor: Actor): Promise<RuleInfo> {
@@ -184,8 +189,10 @@ export class RuleService {
     const info = agent.info(row.id);
     const m = agent.latestMetrics(row.id);
     const client = this.hosts?.get(row.hostId);
-    const total = detectHost().memoryBytes;
-    const free = Math.min(os.freemem(), total);
+    // The memory the server competes for is its own host's: the latest sample an agent sent, not this machine.
+    const hostSample = client && client.kind === "remote" ? (client as RemoteHostClient).latestHostMetrics : null;
+    const total = client && client.kind === "remote" ? (hostSample?.memoryTotalBytes ?? 0) : detectHost().memoryBytes;
+    const free = client && client.kind === "remote" ? Math.max(0, total - (hostSample?.memoryUsedBytes ?? total)) : Math.min(os.freemem(), total);
     const disk = needs.disk
       ? await (client ? client.telemetry.diskSpace(row.directory) : freeDiskSpace(row.directory).catch(() => null))
       : null;

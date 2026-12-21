@@ -1,6 +1,6 @@
 import os from "node:os";
 import { asc, eq, hosts, type Database } from "@craftpanel/database";
-import { isPortAvailable } from "@craftpanel/network";
+import { isPortAvailable, lanAddresses } from "@craftpanel/network";
 import { detectHost, freeDiskSpace, ServerSandbox, type HostInfo, type RuntimeAgent } from "@craftpanel/server-runtime";
 import { AppError, LOCAL_HOST_ID, type HostKind, type HostMetrics, type HostSummary } from "@craftpanel/shared";
 
@@ -12,6 +12,8 @@ export interface HostTelemetry {
 
 export interface HostNetwork {
   isPortAvailable(port: number, host?: string): Promise<boolean>;
+  /** The host's own network addresses, for telling players how to reach its servers. */
+  addresses(): Promise<ReturnType<typeof lanAddresses>>;
 }
 
 /**
@@ -44,7 +46,10 @@ function cpuTotals() {
 export class LocalHostClient implements HostClient {
   readonly id = LOCAL_HOST_ID;
   readonly kind: HostKind = "local";
-  readonly connected = true;
+  /** The local host is reachable while the local runtime is. */
+  get connected(): boolean {
+    return this.runtime.connected;
+  }
   private prevCpu: { idle: number; total: number } | null = cpuTotals();
 
   constructor(
@@ -83,6 +88,7 @@ export class LocalHostClient implements HostClient {
 
   readonly network: HostNetwork = {
     isPortAvailable: (port: number, host?: string) => isPortAvailable(port, host),
+    addresses: async () => lanAddresses(),
   };
 
   sandbox(directory: string, onDenied?: (rel: string) => Promise<void>): ServerSandbox {
@@ -96,6 +102,8 @@ export class LocalHostClient implements HostClient {
  */
 export class HostRegistry {
   private clients = new Map<string, HostClient>();
+  private registerListeners = new Set<(client: HostClient) => void>();
+  private unregisterListeners = new Set<(hostId: string) => void>();
 
   constructor(
     private db: Database,
@@ -179,15 +187,33 @@ export class HostRegistry {
   register(client: HostClient): void {
     if (client.id === LOCAL_HOST_ID) throw new Error("Cannot replace the local host client");
     this.clients.set(client.id, client);
+    for (const listener of this.registerListeners) listener(client);
   }
 
   unregister(hostId: string): void {
     if (hostId === LOCAL_HOST_ID) return;
-    this.clients.delete(hostId);
+    if (!this.clients.delete(hostId)) return;
+    for (const listener of this.unregisterListeners) listener(hostId);
+  }
+
+  /** Called whenever a remote host's agent connects (before its connection event fires). */
+  onRegister(listener: (client: HostClient) => void): void {
+    this.registerListeners.add(listener);
+  }
+  onUnregister(listener: (hostId: string) => void): void {
+    this.unregisterListeners.add(listener);
+  }
+
+  private names = new Map<string, string>();
+
+  /** A host's display name, as of the last time the host list was read. */
+  nameOf(hostId: string | null | undefined): string | null {
+    return this.names.get(hostId || LOCAL_HOST_ID) ?? null;
   }
 
   async list(): Promise<HostSummary[]> {
     const rows = await this.db.select().from(hosts).orderBy(asc(hosts.kind), asc(hosts.createdAt));
+    this.names = new Map(rows.map((r) => [r.id, r.name]));
     return rows.map((r) => ({
       id: r.id,
       name: r.name,

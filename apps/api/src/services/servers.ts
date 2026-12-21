@@ -10,6 +10,7 @@ import {
   createServerSchema,
   effectiveLimits,
   memoryCapProblem,
+  LOCAL_HOST_ID,
   notFound,
   parseRotation,
   PRESET_INFO,
@@ -32,7 +33,7 @@ import { eq, playerSessions, servers, and, isNull, type Database } from "@craftp
 import { ensureLog4jConfig, getProvider, hasOwnLog4jSettings, installModpack, JavaManager, inspectJava, isJavaCompatible, log4shellMitigation } from "@craftpanel/minecraft-providers";
 import { PropertiesDocument } from "@craftpanel/config";
 import { isPortAvailable } from "@craftpanel/network";
-import { detectHost, freeDiskSpace, type RuntimeAgent, localArgsFile, ServerSandbox } from "@craftpanel/server-runtime";
+import { detectHost, freeDiskSpace, localArgsFile, ServerSandbox } from "@craftpanel/server-runtime";
 import type { z } from "zod";
 import type { Hub } from "../hub";
 import type { AppConfig } from "../config";
@@ -43,6 +44,11 @@ import { mergeSplitDimensions, separateDimensionLayout } from "./software-switch
 import { MODPACK_RECORD, ModpackStaging, PENDING_MODPACK } from "./modpacks";
 import type { SettingsService } from "./settings";
 import type { JobHandle, JobService } from "./jobs";
+import type { HostRegistry } from "./hosts";
+import type { RemoteHostClient } from "./host-hub";
+import type { RoutingRuntimeAgent } from "./routing-agent";
+import type { AgentTransferService } from "./agent-transfers";
+import { RemoteFileStore, remoteUnsupported, type FileStore } from "./file-store";
 
 export type ServerRow = typeof servers.$inferSelect;
 const MARKER = ".craftpanel";
@@ -72,7 +78,7 @@ export class ServerService {
 
   constructor(
     private db: Database,
-    readonly agent: RuntimeAgent,
+    readonly agent: RoutingRuntimeAgent,
     private hub: Hub,
     private activity: ActivityService,
     readonly java: JavaManager,
@@ -80,6 +86,8 @@ export class ServerService {
     private settings: SettingsService,
     private jobs: JobService,
     private prepareRuntimeAccess: (directory: string, javaPath: string) => Promise<void> = async () => undefined,
+    readonly hosts?: HostRegistry,
+    private transfers?: AgentTransferService,
   ) {
     this.modpacks = new ModpackStaging(config.layout.tmp);
     this.wireAgent();
@@ -117,15 +125,18 @@ export class ServerService {
   async row(id: string): Promise<ServerRow> {
     const [row] = await this.db.select().from(servers).where(eq(servers.id, id));
     if (!row) throw notFound("Server");
+    this.agent.assign(row.id, row.hostId);
     return row;
   }
 
   async rows(): Promise<ServerRow[]> {
-    return this.db.select().from(servers).orderBy(servers.createdAt);
+    const rows = await this.db.select().from(servers).orderBy(servers.createdAt);
+    for (const r of rows) this.agent.assign(r.id, r.hostId);
+    return rows;
   }
 
   status(row: ServerRow): ServerStatus {
-    if (!this.agent.connected) return "unknown";
+    if (!this.agent.connectedFor(row.id)) return "unknown";
     if (row.installState === "installing" || row.installState === "pending") return "installing";
     if (row.installState === "failed") return "error";
     const live = this.agent.status(row.id);
@@ -158,11 +169,51 @@ export class ServerService {
       createdAt: row.createdAt,
       restartRequired: this.restartRequired.has(row.id),
       iconVersion: this.iconVersion(row),
+      hostId: row.hostId,
+      hostName: this.hosts?.nameOf(row.hostId) ?? null,
     };
+  }
+
+  // ---- hosts ----------------------------------------------------------------
+
+  /** Whether the server's files and process live on another machine than the dashboard. */
+  isRemote(row: Pick<ServerRow, "hostId">): boolean {
+    return !!row.hostId && row.hostId !== LOCAL_HOST_ID;
+  }
+
+  /** The agent connection of the server's host; answers 503 while that host is offline. */
+  remoteOf(row: Pick<ServerRow, "hostId">): RemoteHostClient {
+    if (!this.hosts) throw new AppError(500, "internal", "Remote hosts are not available");
+    return this.hosts.require(row.hostId) as RemoteHostClient;
+  }
+
+  /** `remoteOf` for remote servers, null for local ones. */
+  remoteOrNull(row: Pick<ServerRow, "hostId">): RemoteHostClient | null {
+    return this.isRemote(row) ? this.remoteOf(row) : null;
+  }
+
+  /** Mutating actions need the server's host to be reachable: nothing is queued for later. */
+  requireHost(row: Pick<ServerRow, "hostId" | "id">) {
+    if (!this.agent.connectedFor(row.id)) {
+      throw new AppError(503, this.isRemote(row) ? "host_disconnected" : "runtime_disconnected", this.isRemote(row) ? `The host "${this.hosts?.nameOf(row.hostId) ?? row.hostId}" is disconnected` : "The Minecraft runtime is disconnected",
+        "Server state is unknown. Commands are not queued. Check the actual state once the host is back before trying again.");
+    }
+  }
+
+  /**
+   * File access inside the server directory: the local sandbox, or the agent's sandbox on the
+   * server's own host. Use this for everything that has a remote implementation.
+   */
+  files(row: ServerRow): FileStore {
+    const remote = this.remoteOrNull(row);
+    if (!remote) return this.sandbox(row);
+    if (!this.transfers) throw new AppError(500, "internal", "Remote file transfers are not available");
+    return new RemoteFileStore(remote, row.id, this.transfers, this.config.layout.tmp);
   }
 
   /** The icon file's modification time (changes whenever the picture does), or null when the server has no icon. */
   iconVersion(row: ServerRow): number | null {
+    if (this.isRemote(row)) return null;
     const seen = this.iconSeen.get(row.id);
     if (seen && Date.now() - seen.at < 3_000) return seen.version;
     let version: number | null = null;
@@ -177,13 +228,13 @@ export class ServerService {
   }
 
   async openIcon(row: ServerRow) {
-    if (!(await this.sandbox(row).exists(ICON_FILE))) throw notFound("Icon");
-    return this.sandbox(row).openRead(ICON_FILE);
+    if (!(await this.files(row).exists(ICON_FILE))) throw notFound("Icon");
+    return this.files(row).openRead(ICON_FILE);
   }
 
   async setIcon(row: ServerRow, png: Buffer, actor: Actor) {
     checkIcon(png);
-    const w = await this.sandbox(row).writeStream(ICON_FILE);
+    const w = await this.files(row).writeStream(ICON_FILE);
     try {
       await new Promise<void>((resolve, reject) => w.stream.once("error", reject).end(png, resolve));
       await w.finalize();
@@ -199,8 +250,8 @@ export class ServerService {
   }
 
   async removeIcon(row: ServerRow, actor: Actor) {
-    if (!(await this.sandbox(row).exists(ICON_FILE))) return;
-    await this.sandbox(row).remove(ICON_FILE);
+    if (!(await this.files(row).exists(ICON_FILE))) return;
+    await this.files(row).remove(ICON_FILE);
     this.iconSeen.delete(row.id);
     if (this.agent.isRunning(row.id)) this.restartRequired.add(row.id);
     await this.activity.audit(actor, "server.icon_remove", row.id);
@@ -259,7 +310,7 @@ export class ServerService {
       limitMemoryMb: row.limitMemoryMb,
       limitCpuPercent: row.limitCpuPercent,
       limitProcesses: row.limitProcesses,
-      resourceLimits: { effective: effectiveLimits(row), ...(this.agent.identity?.limits ?? { available: false, reason: "The runtime did not report resource limit support" }) },
+      resourceLimits: { effective: effectiveLimits(row), ...(this.agent.identityFor(row.id)?.limits ?? { available: false, reason: "The runtime did not report resource limit support" }) },
     };
   }
 
@@ -269,13 +320,15 @@ export class ServerService {
     return m && !hasOwnLog4jSettings(splitArgs(row.jvmArgs)) ? m : null;
   }
 
+  /** The local sandbox. Servers on another host are only reachable through {@link files}. */
   sandbox(row: ServerRow) {
+    if (this.isRemote(row)) throw remoteUnsupported("This feature");
     return new ServerSandbox(row.directory, (rel) => this.shareFiles(row, rel));
   }
 
   /** On isolated hosts, has the runtime share files the server's game account wrote privately (Java temp files are 0600). */
   async shareFiles(row: ServerRow, rel = "") {
-    if (this.agent.connected && this.agent.identity?.isolation?.mode === "isolated") await this.agent.share(row.id, rel);
+    if (this.agent.connectedFor(row.id) && this.agent.identityFor(row.id)?.isolation?.mode === "isolated") await this.agent.share(row.id, rel);
   }
 
   /** Reads a file inside the server directory, sharing it first if the game account wrote it privately. */
@@ -300,15 +353,34 @@ export class ServerService {
     if (!versions.some((v) => v.id === input.mcVersion)) throw badRequest(`${provider.label} does not offer Minecraft ${input.mcVersion}`);
     const javaReq = await provider.javaRequirement(input.mcVersion);
 
-    const totalMb = Math.floor(detectHost().memoryBytes / 1024 / 1024);
-    if (input.memoryMb > totalMb - 256) throw badRequest(`This machine has ${totalMb} MB of RAM. Allocate less memory to leave room for the operating system.`);
+    const hostId = input.hostId || LOCAL_HOST_ID;
+    const remote = hostId === LOCAL_HOST_ID ? null : (this.hosts?.require(hostId) as RemoteHostClient);
+    if (remote) {
+      if (pack) throw badRequest("Modpacks can't be installed on a remote host yet", "Create the server on this machine, or choose a software version instead of a modpack.");
+      if (SOFTWARE_INFO[input.software].proxy) throw badRequest("Proxies can't run on a remote host yet", "Create the Velocity proxy on this machine.");
+      if (input.directory) throw badRequest("A custom storage location can't be chosen on a remote host", "The agent keeps server files in its own data directory.");
+      if (log4shellMitigation(input.mcVersion)?.configFile) throw badRequest(`Minecraft ${input.mcVersion} needs Log4Shell protection files that can't be set up on a remote host yet`, "Choose Minecraft 1.18.1 or newer, or create this server on the dashboard machine.");
+    }
+    const hostLabel = remote ? `The host "${this.hosts?.nameOf(hostId) ?? hostId}"` : "This machine";
+    const hostMemory = remote ? (await remote.telemetry.hostInfo()).memoryBytes : detectHost().memoryBytes;
+    const totalMb = Math.floor(hostMemory / 1024 / 1024);
+    if (input.memoryMb > totalMb - 256) throw badRequest(`${hostLabel} has ${totalMb} MB of RAM. Allocate less memory to leave room for the operating system.`);
 
-    const existing = await this.rows();
-    if (existing.some((s) => s.port === input.port)) throw conflict(`Port ${input.port} is already assigned to another CraftPanel server`, "Choose a different port, e.g. " + (Math.max(...existing.map((s) => s.port)) + 1));
-    if (!(await isPortAvailable(input.port))) throw conflict(`Port ${input.port} is in use by another program on this machine`);
+    const existing = (await this.rows()).filter((s) => s.hostId === hostId);
+    if (existing.some((s) => s.port === input.port)) throw conflict(`Port ${input.port} is already assigned to another CraftPanel server${remote ? " on this host" : ""}`, "Choose a different port, e.g. " + (Math.max(...existing.map((s) => s.port)) + 1));
+    if (!(remote ? await remote.network.isPortAvailable(input.port) : await isPortAvailable(input.port))) throw conflict(`Port ${input.port} is in use by another program on ${remote ? "the host" : "this machine"}`);
 
     let directory: string;
-    if (input.directory) {
+    if (remote) {
+      const layout = await remote.layout();
+      const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "server";
+      directory = (await remote.paths()).join(layout.serversDir, `${slug}-${id.slice(0, 8)}`);
+      const disk = await remote.telemetry.diskSpace(layout.serversDir).catch(() => null);
+      if (disk && disk.free < 1024 ** 3) throw badRequest("Less than 1 GB of free disk space is available on the host");
+      const rfs = remote.remoteFs(id);
+      await rfs.register(directory);
+      await rfs.writeText(MARKER, JSON.stringify({ id, createdAt: new Date().toISOString() }));
+    } else if (input.directory) {
       if (!path.isAbsolute(input.directory)) throw badRequest("Storage location must be an absolute path");
       directory = path.resolve(input.directory);
       try {
@@ -321,11 +393,13 @@ export class ServerService {
       const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "server";
       directory = path.join(this.config.layout.servers, `${slug}-${id.slice(0, 8)}`);
     }
-    const disk = await freeDiskSpace(path.dirname(directory)).catch(() => null);
-    if (disk && disk.free < 1024 ** 3) throw badRequest("Less than 1 GB of free disk space is available at the storage location");
+    if (!remote) {
+      const disk = await freeDiskSpace(path.dirname(directory)).catch(() => null);
+      if (disk && disk.free < 1024 ** 3) throw badRequest("Less than 1 GB of free disk space is available at the storage location");
 
-    await fsp.mkdir(directory, { recursive: true });
-    await fsp.writeFile(path.join(directory, MARKER), JSON.stringify({ id, createdAt: new Date().toISOString() }));
+      await fsp.mkdir(directory, { recursive: true });
+      await fsp.writeFile(path.join(directory, MARKER), JSON.stringify({ id, createdAt: new Date().toISOString() }));
+    }
     if (pack) await this.modpacks.claim(pack.id, directory);
 
     const proxy = SOFTWARE_INFO[input.software].proxy;
@@ -352,7 +426,11 @@ export class ServerService {
       set("view-distance", PRESET_INFO[input.performancePreset].viewDistance);
       set("simulation-distance", PRESET_INFO[input.performancePreset].simulationDistance);
     }
-    if (!proxy) await fsp.writeFile(path.join(directory, "server.properties"), "#Created by CraftPanel\n" + props.serialize());
+    if (!proxy) {
+      const text = "#Created by CraftPanel\n" + props.serialize();
+      if (remote) await remote.remoteFs(id).writeText("server.properties", text);
+      else await fsp.writeFile(path.join(directory, "server.properties"), text);
+    }
 
     const now = Date.now();
     const [row] = await this.db
@@ -369,6 +447,7 @@ export class ServerService {
         memoryMb: input.memoryMb,
         jvmArgs: input.performancePreset ? applyPresetFlags(input.jvmArgs, input.performancePreset, input.memoryMb) : input.jvmArgs,
         directory,
+        hostId,
         port: input.port,
         networkMode: input.networkMode,
         bindAddress: input.bindAddress,
@@ -381,13 +460,20 @@ export class ServerService {
         updatedAt: now,
       })
       .returning();
-    if (input.acceptEula && !proxy) await this.writeEula(directory, actor);
-    for (const hook of this.hooks.created) await hook(row, input);
+    this.agent.assign(id, hostId);
+    if (input.acceptEula && !proxy) await this.writeEula(row, actor);
+    if (!remote) for (const hook of this.hooks.created) await hook(row, input);
     const from = pack ? `, modpack ${pack.info.name} ${pack.info.version}` : "";
-    await this.activity.event(id, "server.created", `Server "${input.name}" created (${provider.label} ${input.mcVersion}${from})`, { actor });
+    await this.activity.event(id, "server.created", `Server "${input.name}" created (${provider.label} ${input.mcVersion}${from}${remote ? `, on ${this.hosts?.nameOf(hostId) ?? hostId}` : ""})`, { actor });
     await this.activity.audit(actor, "server.create", id, { name: input.name, software: input.software, version: input.mcVersion, ...(pack ? { modpack: `${pack.info.name} ${pack.info.version}` } : {}) });
     void this.install(id, actor);
     return row;
+  }
+
+  /** Shows an installation running on a remote host the same way a local one is shown. */
+  onRemoteJobProgress(msg: { kind: string; serverId: string | null; stage: string | null; percent: number | null; state: string }) {
+    if (msg.kind !== "server.install" || !msg.serverId || msg.state !== "running") return;
+    this.hub.broadcast({ type: "install", progress: { serverId: msg.serverId, stage: msg.stage ?? "Installing", message: msg.stage ?? "Installing", percent: msg.percent } });
   }
 
   private progress(p: InstallProgress) {
@@ -403,7 +489,7 @@ export class ServerService {
     try {
       const target = await this.row(id);
       const title = `Install ${getProvider(target.software).label} ${target.mcVersion}${target.build ? ` build ${target.build}` : ""}`;
-      await this.jobs.run({ kind: "server.install", serverId: id, title, actor, resume: opts.resume }, (job) => {
+      await this.jobs.run({ kind: "server.install", serverId: id, hostId: target.hostId === LOCAL_HOST_ID ? null : target.hostId, title, actor, resume: opts.resume }, (job) => {
         this.installJobs.set(id, job);
         return this.withLock(id, "install", async () => {
           const row = await this.row(id);
@@ -413,19 +499,30 @@ export class ServerService {
             this.progress({ serverId: id, stage, message: stage, percent: p && p.total ? Math.round((p.received / p.total) * 100) : null });
 
           const provider = getProvider(row.software);
-          // Java first: installers such as NeoForge's run on it.
-          report("Checking Java runtime", null);
-          const javaPath = await this.ensureJava(row.javaMajor, row.javaPath, report, ac.signal);
-          const result = await provider.install({ directory: row.directory, version: row.mcVersion, build: row.build, javaPath, onProgress: report, signal: ac.signal });
-          const log4j = this.log4shell(row);
-          if (log4j?.configFile) {
-            report("Downloading Log4Shell protection", null);
-            await ensureLog4jConfig(row.directory, log4j.configFile, ac.signal);
+          const remote = this.remoteOrNull(row);
+          let javaPath: string;
+          let result: { jarFile: string; sha: string; build: string | null };
+          if (remote) {
+            // The agent downloads and verifies everything on its own machine and reports progress as it goes.
+            report(`Installing on ${this.hosts?.nameOf(row.hostId) ?? "the remote host"}`, null);
+            const done = await remote.install.server(id, { directory: row.directory, software: row.software, version: row.mcVersion, build: row.build, javaPath: row.javaPath ?? undefined, jobId: job.id, title, actor: actor.username });
+            javaPath = done.javaPath;
+            result = { jarFile: done.jarFile, sha: done.sha, build: done.build };
+          } else {
+            // Java first: installers such as NeoForge's run on it.
+            report("Checking Java runtime", null);
+            javaPath = await this.ensureJava(row.javaMajor, row.javaPath, report, ac.signal);
+            result = await provider.install({ directory: row.directory, version: row.mcVersion, build: row.build, javaPath, onProgress: report, signal: ac.signal });
+            const log4j = this.log4shell(row);
+            if (log4j?.configFile) {
+              report("Downloading Log4Shell protection", null);
+              await ensureLog4jConfig(row.directory, log4j.configFile, ac.signal);
+            }
+            await this.installPendingModpack(row, actor, ac.signal);
           }
-          await this.installPendingModpack(row, actor, ac.signal);
           // Publish installation completion only after the process owner has accepted its boot policy.
           // Otherwise the Start button can race the still-held install lock during Java inspection/IPC.
-          if (this.agent.connected) await this.registerRuntime({ ...row, installState: "installed", jarFile: result.jarFile, javaPath }, javaPath);
+          if (this.agent.connectedFor(id)) await this.registerRuntime({ ...row, installState: "installed", jarFile: result.jarFile, javaPath }, javaPath);
           await this.db
             .update(servers)
             .set({ installState: "installed", jarFile: result.jarFile, jarSha: result.sha, build: result.build, javaPath, installError: null, lastStatus: "stopped", updatedAt: Date.now() })
@@ -499,16 +596,15 @@ export class ServerService {
 
   async acceptEula(id: string, actor: Actor) {
     const row = await this.row(id);
-    await this.writeEula(row.directory, actor);
+    await this.writeEula(row, actor);
     await this.db.update(servers).set({ eulaAccepted: true, eulaAcceptedAt: Date.now(), updatedAt: Date.now() }).where(eq(servers.id, id));
     await this.activity.audit(actor, "server.eula_accept", id);
   }
 
-  private async writeEula(directory: string, actor: Actor) {
-    await fsp.writeFile(
-      path.join(directory, "eula.txt"),
-      `#By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\n#Accepted via CraftPanel by ${actor.username ?? "unknown"} on ${new Date().toISOString()}\neula=true\n`,
-    );
+  private async writeEula(row: Pick<ServerRow, "id" | "hostId" | "directory">, actor: Actor) {
+    const text = `#By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\n#Accepted via CraftPanel by ${actor.username ?? "unknown"} on ${new Date().toISOString()}\neula=true\n`;
+    if (this.isRemote(row)) await this.remoteOf(row).remoteFs(row.id).writeText("eula.txt", text);
+    else await fsp.writeFile(path.join(row.directory, "eula.txt"), text);
   }
 
   // ---- lifecycle ----------------------------------------------------------
@@ -516,10 +612,11 @@ export class ServerService {
   /** Persist next-boot policy even for a server that has never been started. */
   private async registerRuntime(row: ServerRow, resolvedJava?: string) {
     if (row.installState !== "installed" || !row.eulaAccepted) return;
-    if (!this.agent.connected) throw new AppError(503, "runtime_disconnected", "Reconnect the Minecraft runtime before changing its configuration");
-    if (!this.agent.identity) return; // Embedded test agent has no boot policy to persist.
-    const javaPath = resolvedJava ?? await this.ensureJava(row.javaMajor, row.javaPath);
-    await this.prepareRuntimeAccess(row.directory, javaPath);
+    const remote = this.remoteOrNull(row);
+    if (!this.agent.connectedFor(row.id)) throw new AppError(503, remote ? "host_disconnected" : "runtime_disconnected", remote ? "Reconnect the remote host before changing its configuration" : "Reconnect the Minecraft runtime before changing its configuration");
+    if (!this.agent.identityFor(row.id)) return; // Embedded test agent has no boot policy to persist.
+    const javaPath = resolvedJava ?? (remote ? (await remote.install.ensureJava(row.javaMajor, row.javaPath)).path : await this.ensureJava(row.javaMajor, row.javaPath));
+    if (!remote) await this.prepareRuntimeAccess(row.directory, javaPath);
     const log4j = this.log4shell(row);
     await this.agent.configure(row.id, { javaPath, directory: row.directory, jarFile: row.jarFile ?? "server.jar", memoryMb: row.memoryMb,
       jvmArgs: [...(log4j?.jvmArgs ?? []), ...splitArgs(row.jvmArgs)], software: row.software, autoStart: row.autoStart, limits: effectiveLimits(row) });
@@ -529,33 +626,38 @@ export class ServerService {
     await this.withLock(id, "start", async () => {
       for (const hook of this.hooks.prepareStart) await hook(id);
       const row = await this.row(id);
+      const remote = this.remoteOrNull(row);
+      this.requireHost(row);
       if (row.installState !== "installed") throw conflict("The server is not installed yet", row.installState === "failed" ? "Retry the installation from the server overview." : undefined);
       if (!row.eulaAccepted) throw new AppError(409, "eula_required", "You must accept the Minecraft EULA before starting this server", "https://aka.ms/MinecraftEULA");
       if (this.agent.isRunning(id)) throw conflict("The server is already running");
-      if (row.lastStatus === "orphaned" && row.pid && (await this.agent.probeOrphan(row.pid)))
+      if (row.lastStatus === "orphaned" && row.pid && (await this.agent.probeOrphanOf(id, row.pid)))
         throw conflict("A server process from a previous CraftPanel session is still running", "Stop or kill the orphaned process first.");
-      if (!(await isPortAvailable(row.port, row.bindAddress || "0.0.0.0")))
-        throw conflict(`Port ${row.port} is already in use`, "Another program (or another server) is using this port. Change it on the Network page.");
-      const totalMb = Math.floor(detectHost().memoryBytes / 1024 / 1024);
-      if (row.memoryMb > totalMb - 256) throw badRequest(`Allocated memory (${row.memoryMb} MB) exceeds this machine's capacity (${totalMb} MB)`);
-      const disk = await freeDiskSpace(row.directory);
+      const portFree = remote ? await remote.network.isPortAvailable(row.port, row.bindAddress || "0.0.0.0") : await isPortAvailable(row.port, row.bindAddress || "0.0.0.0");
+      if (!portFree) throw conflict(`Port ${row.port} is already in use`, "Another program (or another server) is using this port. Change it on the Network page.");
+      const hostMemory = remote ? (await remote.telemetry.hostInfo()).memoryBytes : detectHost().memoryBytes;
+      const totalMb = Math.floor(hostMemory / 1024 / 1024);
+      if (row.memoryMb > totalMb - 256) throw badRequest(`Allocated memory (${row.memoryMb} MB) exceeds ${remote ? "the host's" : "this machine's"} capacity (${totalMb} MB)`);
+      const disk = remote ? await remote.telemetry.diskSpace(row.directory).catch(() => null) : await freeDiskSpace(row.directory);
       if (disk && disk.free < 256 * 1024 ** 2) throw badRequest("Less than 256 MB of disk space is free. Free up space before starting the server.");
-      try {
-        await fsp.access(path.join(row.directory, localArgsFile(row.jarFile ?? "server.jar")));
-      } catch {
-        throw new AppError(409, "jar_missing", "The server jar is missing", "Reinstall the server software from the server settings.");
-      }
+      // NeoForge's launch arguments file has a Unix and a Windows variant: the one that counts is the host's.
+      const jarPresent = remote
+        ? await remote.remoteFs(id).exists(localArgsFile(row.jarFile ?? "server.jar", (await remote.layout()).platform as NodeJS.Platform))
+        : await fsp.access(path.join(row.directory, localArgsFile(row.jarFile ?? "server.jar"))).then(() => true, () => false);
+      if (!jarPresent) throw new AppError(409, "jar_missing", "The server jar is missing", "Reinstall the server software from the server settings.");
 
       if (!SOFTWARE_INFO[row.software].proxy) {
         await this.syncManagedProperties(row);
-        await this.writeEula(row.directory, actor).catch(() => undefined);
-        await this.syncInfoCommand(row);
+        await this.writeEula(row, actor).catch(() => undefined);
+        // The in-game info command is a datapack/plugin written next to the server; remote servers don't get it yet.
+        if (!remote) await this.syncInfoCommand(row);
       }
-      for (const hook of this.hooks.beforeStart) await hook(row);
-      const javaPath = await this.ensureJava(row.javaMajor, row.javaPath);
-      await this.prepareRuntimeAccess(row.directory, javaPath);
+      if (!remote) for (const hook of this.hooks.beforeStart) await hook(row);
+      const javaPath = remote ? (await remote.install.ensureJava(row.javaMajor, row.javaPath)).path : await this.ensureJava(row.javaMajor, row.javaPath);
+      if (!remote) await this.prepareRuntimeAccess(row.directory, javaPath);
       if (javaPath !== row.javaPath) await this.db.update(servers).set({ javaPath }).where(eq(servers.id, id));
       const log4j = this.log4shell(row);
+      if (remote && log4j?.configFile) throw new AppError(409, "log4shell_config", `Minecraft ${row.mcVersion} needs Log4Shell protection files that can't be set up on a remote host yet`, "Use Minecraft 1.18.1 or newer on remote hosts.");
       if (log4j?.configFile) {
         try {
           await ensureLog4jConfig(row.directory, log4j.configFile);
@@ -588,6 +690,7 @@ export class ServerService {
 
   async stop(id: string, actor: Actor): Promise<void> {
     const row = await this.row(id);
+    this.requireHost(row);
     await this.db.update(servers).set({ desiredRunning: false }).where(eq(servers.id, id));
     if (!this.agent.isRunning(id)) {
       if (row.lastStatus === "orphaned" && row.pid) return this.stopOrphan(row, actor, false);
@@ -599,6 +702,7 @@ export class ServerService {
   }
 
   async restart(id: string, actor: Actor): Promise<void> {
+    this.requireHost(await this.row(id));
     if (this.agent.isRunning(id)) {
       await this.activity.event(id, "server.restart", "Restart requested", { actor });
       const ok = await this.agent.stop(id);
@@ -609,6 +713,7 @@ export class ServerService {
 
   async kill(id: string, actor: Actor): Promise<void> {
     const row = await this.row(id);
+    this.requireHost(row);
     await this.db.update(servers).set({ desiredRunning: false }).where(eq(servers.id, id));
     await this.activity.audit(actor, "server.kill", id);
     if (this.agent.isRunning(id)) {
@@ -622,10 +727,10 @@ export class ServerService {
 
   /** Stop a process left over from a previous CraftPanel run (no stdin available). */
   private async stopOrphan(row: ServerRow, actor: Actor, force: boolean) {
-    const alive = row.pid ? await this.agent.probeOrphan(row.pid) : false;
+    const alive = row.pid ? await this.agent.probeOrphanOf(row.id, row.pid) : false;
     if (alive && row.pid) {
-      await this.agent.terminatePid(row.pid, force);
-      for (let i = 0; i < 60 && (await this.agent.probeOrphan(row.pid)); i++) await new Promise((r) => setTimeout(r, 1000));
+      await this.agent.terminatePidOf(row.id, row.pid, force);
+      for (let i = 0; i < 60 && (await this.agent.probeOrphanOf(row.id, row.pid)); i++) await new Promise((r) => setTimeout(r, 1000));
     }
     await this.db.update(servers).set({ lastStatus: "stopped", pid: null, updatedAt: Date.now() }).where(eq(servers.id, row.id));
     this.hub.broadcast({ type: "status", serverId: row.id, status: "stopped" });
@@ -633,6 +738,7 @@ export class ServerService {
   }
 
   async sendCommand(id: string, command: string) {
+    this.requireHost(await this.row(id));
     if (!this.agent.isRunning(id)) throw conflict("The server is not running");
     await this.agent.send(id, command);
   }
@@ -642,17 +748,20 @@ export class ServerService {
     // A proxy's port lives in velocity.toml, written before every start.
     if (SOFTWARE_INFO[row.software].proxy) return;
     const file = path.join(row.directory, "server.properties");
+    const remote = this.remoteOrNull(row);
     let text = "";
     try {
-      text = await fsp.readFile(file, "utf8");
-    } catch {
+      text = remote ? ((await remote.remoteFs(row.id).readTextIfExists("server.properties")) ?? "") : await fsp.readFile(file, "utf8");
+    } catch (err) {
+      if (remote) throw err;
       /* will be created */
     }
     const doc = PropertiesDocument.parse(text);
     doc.set("server-port", String(row.port));
     doc.set("server-ip", row.bindAddress);
     if (doc.get("query.port") === undefined || doc.get("enable-query") !== "true") doc.set("query.port", String(row.port));
-    await fsp.writeFile(file, doc.serialize());
+    if (remote) await remote.remoteFs(row.id).writeText("server.properties", doc.serialize());
+    else await fsp.writeFile(file, doc.serialize());
   }
 
   // ---- updates & deletion -------------------------------------------------
@@ -690,14 +799,17 @@ export class ServerService {
     const capProblem = memoryCapProblem(merged.memoryMb, merged.limitMemoryMb);
     if (capProblem) throw badRequest(capProblem, "Raise the memory limit, choose Automatic, or lower the server's memory.");
     if (patch.port !== undefined && patch.port !== row.port) {
-      const others = (await this.rows()).filter((s) => s.id !== id);
+      const others = (await this.rows()).filter((s) => s.id !== id && s.hostId === row.hostId);
       if (others.some((s) => s.port === patch.port)) throw conflict(`Port ${patch.port} is used by another CraftPanel server`);
-      if (!this.agent.isRunning(id) && !(await isPortAvailable(patch.port))) throw conflict(`Port ${patch.port} is in use on this machine`);
+      const free = this.remoteOrNull(row) ? await this.remoteOf(row).network.isPortAvailable(patch.port) : await isPortAvailable(patch.port);
+      if (!this.agent.isRunning(id) && !free) throw conflict(`Port ${patch.port} is in use on ${this.isRemote(row) ? "the host" : "this machine"}`);
     }
     if (patch.memoryMb !== undefined) {
-      const totalMb = Math.floor(detectHost().memoryBytes / 1024 / 1024);
-      if (patch.memoryMb > totalMb - 256) throw badRequest(`This machine only has ${totalMb} MB of RAM`);
+      const hostMemory = this.remoteOrNull(row) ? (await this.remoteOf(row).telemetry.hostInfo()).memoryBytes : detectHost().memoryBytes;
+      const totalMb = Math.floor(hostMemory / 1024 / 1024);
+      if (patch.memoryMb > totalMb - 256) throw badRequest(`${this.isRemote(row) ? "The host" : "This machine"} only has ${totalMb} MB of RAM`);
     }
+    if (patch.javaPath && this.isRemote(row)) throw badRequest("A custom Java path can't be set for a server on a remote host yet");
     if (patch.javaPath) {
       const info = await inspectJava(patch.javaPath);
       if (!info) throw badRequest("That path is not a working Java executable");
@@ -720,9 +832,13 @@ export class ServerService {
   async delete(id: string, actor: Actor, opts: { deleteFiles: boolean }) {
     await this.withLock(id, "delete", async () => {
       const row = await this.row(id);
+      const remote = this.remoteOrNull(row);
       if (this.agent.isRunning(id)) throw conflict("Stop the server before deleting it");
       this.installs.get(id)?.abort();
-      if (opts.deleteFiles) {
+      if (remote && opts.deleteFiles) {
+        this.requireHost(row);
+        await remote.destroyServerDir(id);
+      } else if (opts.deleteFiles) {
         // Only remove directories CraftPanel created (marker file present).
         try {
           await fsp.access(path.join(row.directory, MARKER));
@@ -732,7 +848,9 @@ export class ServerService {
         }
       }
       await this.db.delete(servers).where(eq(servers.id, id));
-      await this.agent.forget(id);
+      // A host that is offline forgets the server when it is removed from the host list; nothing to do for it here.
+      if (remote && !this.agent.connectedFor(id)) this.agent.unassign(id);
+      else await this.agent.forget(id);
       this.restartRequired.delete(id);
       for (const hook of this.hooks.deleted) await hook(id).catch(() => undefined);
       await this.activity.event(null, "server.deleted", `Server "${row.name}" deleted${opts.deleteFiles ? " (files removed)" : " (files kept)"}`, { actor, level: "warn" });
@@ -743,6 +861,7 @@ export class ServerService {
   /** Change server software version (e.g. Vanilla → Paper migration or update). */
   async changeSoftware(id: string, software: ServerSoftware, version: string, build: string | null, actor: Actor) {
     const row = await this.row(id);
+    if (this.isRemote(row)) throw remoteUnsupported("Switching the server software");
     if (this.agent.isRunning(id)) throw conflict("Stop the server first");
     const provider = getProvider(software);
     const javaReq = await provider.javaRequirement(version);
@@ -776,11 +895,11 @@ export class ServerService {
   // ---- agent events & recovery ---------------------------------------------
 
   private wireAgent() {
-    this.agent.on("connection", (connected) => {
+    this.agent.onHostConnection((hostId, connected) => {
       void (async () => {
-        if (connected) await this.recover();
-        for (const row of await this.rows()) {
-          if (this.agent.connected !== connected) return;
+        if (connected) await this.recover(hostId);
+        for (const row of (await this.rows()).filter((r) => r.hostId === hostId)) {
+          if (this.agent.connectedFor(row.id) !== connected) return;
           this.hub.broadcast({ type: "status", serverId: row.id, status: this.status(row), detail: connected ? undefined : "Runtime connection lost; state is unknown" });
           this.hub.broadcast({ type: "players", serverId: row.id, players: this.agent.info(row.id).players });
           if (connected) {
@@ -864,10 +983,11 @@ export class ServerService {
     await fsp.rm(path.join(this.config.layout.root, "import", "reinstall.json"), { force: true });
   }
 
-  async recover(): Promise<void> {
-    if (!this.agent.connected) return;
-    const imported = await this.importedServers();
-    for (const row of await this.rows()) {
+  async recover(hostId: string = LOCAL_HOST_ID): Promise<void> {
+    if (hostId === LOCAL_HOST_ID && !this.agent.connected) return;
+    const imported = hostId === LOCAL_HOST_ID ? await this.importedServers() : new Set<string>();
+    const hostRows = async () => (await this.rows()).filter((r) => r.hostId === hostId && this.agent.connectedFor(r.id));
+    for (const row of await hostRows()) {
       if (row.installState === "installing" || row.installState === "pending") {
         if (this.installs.has(row.id)) continue; // A transport reconnect did not interrupt this dashboard's installation.
         // The installation's job starts it again (JobService.recover) unless it was already resumed once.
@@ -881,11 +1001,11 @@ export class ServerService {
         const open = await this.db.select().from(playerSessions).where(and(eq(playerSessions.serverId, row.id), isNull(playerSessions.leftAt)));
         for (const session of open) if (!online.has(session.name)) await this.db.update(playerSessions).set({ leftAt: Date.now() }).where(eq(playerSessions.id, session.id));
         for (const player of info.players) if (!open.some((s) => s.name === player.name)) await this.db.insert(playerSessions).values({ serverId: row.id, name: player.name, uuid: player.uuid, joinedAt: player.joinedAt });
-        await this.refreshRunningInfoCommand(row).catch(() => undefined);
+        if (!this.isRemote(row)) await this.refreshRunningInfoCommand(row).catch(() => undefined);
         continue;
       }
       const wasActive = ["starting", "running", "stopping", "orphaned"].includes(row.lastStatus);
-      if (wasActive && row.pid && (await this.agent.probeOrphan(row.pid))) {
+      if (wasActive && row.pid && (await this.agent.probeOrphanOf(row.id, row.pid))) {
         await this.db.update(servers).set({ lastStatus: "orphaned" }).where(eq(servers.id, row.id));
         await this.activity.event(row.id, "server.orphaned", `A server process (PID ${row.pid}) from a previous CraftPanel session is still running. Console access is unavailable; stop it and start again to regain control.`, { level: "warn" });
         continue;
@@ -896,7 +1016,7 @@ export class ServerService {
       }
       await this.db.update(playerSessions).set({ leftAt: Date.now() }).where(and(eq(playerSessions.serverId, row.id), isNull(playerSessions.leftAt)));
     }
-    for (const row of await this.rows()) {
+    for (const row of await hostRows()) {
       if (imported.has(row.id)) continue;
       if (row.autoStart && row.installState === "installed" && row.eulaAccepted && !this.agent.owns(row.id) && !this.agent.isRunning(row.id) && row.lastStatus !== "orphaned") {
         this.start(row.id, SYSTEM_ACTOR).catch((err) => this.activity.event(row.id, "server.autostart_failed", `Automatic start failed: ${(err as Error).message}`, { level: "error" }));

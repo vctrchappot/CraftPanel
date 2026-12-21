@@ -11,6 +11,11 @@ import type { ActivityService, Actor } from "./activity";
 import type { ServerRow, ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { JobService } from "./jobs";
+import type { HostRegistry } from "./hosts";
+import type { RemoteHostClient } from "./host-hub";
+import type { AgentTransferService } from "./agent-transfers";
+import { isBackupExcluded } from "./backup-rules";
+import { remoteUnsupported } from "./file-store";
 
 /** How a backup that wasn't asked for directly is named in its job's title. */
 const KIND_LABEL: Partial<Record<BackupInfo["kind"], string>> = {
@@ -24,16 +29,9 @@ const KIND_LABEL: Partial<Record<BackupInfo["kind"], string>> = {
 
 type BackupRow = typeof backups.$inferSelect;
 
-/** Top-level entries never archived nor replaced on restore (re-downloadable or transient). */
-const EXCLUDED_TOP = new Set(["cache", "libraries", "versions", "logs", "crash-reports", "bundler", ".craftpanel"]);
-const isExcluded = (rel: string) => {
-  const top = rel.split("/")[0];
-  if (EXCLUDED_TOP.has(top)) return true;
-  if (!rel.includes("/") && /\.jar$/i.test(rel)) return true;
-  if (/(^|\/)session\.lock$/.test(rel)) return true;
-  if (/\.(tmp|download|partial)$/.test(rel)) return true;
-  return false;
-};
+const isExcluded = isBackupExcluded;
+/** A backup kept on the host that runs the server: `remote:<hostId>:<serverId>/<filename>`. */
+const REMOTE_KEY = /^remote:([^:]+):([A-Za-z0-9_-]+)\/([^/]+)$/;
 
 export class BackupService {
   private running = new Set<string>();
@@ -46,6 +44,8 @@ export class BackupService {
     private settings: SettingsService,
     private config: AppConfig,
     private jobs: JobService,
+    private hosts?: HostRegistry,
+    private transfers?: AgentTransferService,
   ) {
     jobs.onInterrupted("server.backup", { hint: "The unfinished archive was removed. Start the backup again." });
     jobs.onInterrupted("server.restore", {
@@ -87,8 +87,55 @@ export class BackupService {
     return row;
   }
 
+  /** Where a backup's file lives when it is not on the dashboard's disk: its host, server and file name. */
+  remoteLocation(row: Pick<BackupRow, "storageKey">): { hostId: string; serverId: string; filename: string } | null {
+    const m = REMOTE_KEY.exec(row.storageKey);
+    return m ? { hostId: m[1], serverId: m[2], filename: m[3] } : null;
+  }
+
+  private remoteClient(hostId: string): RemoteHostClient {
+    if (!this.hosts) throw remoteUnsupported("Backups on a remote host");
+    return this.hosts.require(hostId) as RemoteHostClient;
+  }
+
+  /** The backup's archive as a file on the dashboard's disk. */
   async filePath(row: BackupRow): Promise<string> {
+    if (this.remoteLocation(row)) throw remoteUnsupported("This action on a backup kept on a remote host");
     return (await this.storage()).localPath(row.storageKey);
+  }
+
+  /**
+   * The archive as a local file for streaming to a browser. A backup kept on a remote host is
+   * first pulled over a signed transfer into a staging file, which `cleanup` removes again.
+   */
+  async openForDownload(row: BackupRow): Promise<{ file: string; cleanup: () => Promise<void> }> {
+    const loc = this.remoteLocation(row);
+    if (!loc) return { file: await this.filePath(row), cleanup: async () => undefined };
+    if (!this.transfers) throw remoteUnsupported("Downloading a backup from a remote host");
+    const host = this.remoteClient(loc.hostId);
+    await fsp.mkdir(this.config.layout.tmp, { recursive: true });
+    const staging = path.join(this.config.layout.tmp, `backup-dl-${crypto.randomUUID()}.zip`);
+    const ticket = this.transfers.create({ hostId: host.id, direction: "upload", filePath: staging, maxBytes: Math.max(row.size ?? 0, 1) + 1024 * 1024, expectedSha256: row.sha256 });
+    try {
+      await host.backups(loc.serverId).pushToPanel({ filename: loc.filename, urlPath: ticket.urlPath, token: ticket.token });
+    } catch (err) {
+      await fsp.rm(staging, { force: true }).catch(() => undefined);
+      throw err;
+    }
+    return { file: staging, cleanup: () => fsp.rm(staging, { force: true }) };
+  }
+
+  /** Deletes a backup's archive wherever it is kept. */
+  private async removeFile(row: BackupRow) {
+    const loc = this.remoteLocation(row);
+    if (loc) {
+      await this.remoteClient(loc.hostId).backups(loc.serverId).delete(loc.filename).catch((err) => {
+        // A file that is already gone is what we wanted.
+        if ((err as { status?: number }).status !== 404 && !/ENOENT/.test((err as Error).message)) throw err;
+      });
+      return;
+    }
+    await (await this.storage()).remove(row.storageKey);
   }
 
   /**
@@ -98,12 +145,15 @@ export class BackupService {
   async create(serverId: string, kind: BackupInfo["kind"], actor: Actor, note?: string): Promise<BackupInfo> {
     const server = await this.servers.row(serverId);
     // Refuse an unknown runtime before allocating a running backup record or touching files.
-    const live = !SOFTWARE_INFO[server.software].proxy && this.servers.agent.isRunning(serverId) && this.servers.agent.status(serverId) === "running";
+    const remote = this.servers.remoteOrNull(server);
+    this.servers.requireHost(server);
+    // On a remote host the agent pauses autosave and flushes worlds itself, next to the files.
+    const live = !remote && !SOFTWARE_INFO[server.software].proxy && this.servers.agent.isRunning(serverId) && this.servers.agent.status(serverId) === "running";
     if (this.running.has(serverId)) throw conflict("A backup of this server is already running");
     const id = crypto.randomUUID();
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const filename = `${server.name.replace(/[^A-Za-z0-9_-]+/g, "_").slice(0, 32)}-${stamp}-${kind}.zip`;
-    const storageKey = `${serverId}/${filename}`;
+    const storageKey = remote ? `remote:${server.hostId}:${serverId}/${filename}` : `${serverId}/${filename}`;
     const now = Date.now();
     await this.db.insert(backups).values({ id, serverId, filename, storageKey, kind, status: "running", note: note ?? null, createdAt: now });
     this.running.add(serverId);
@@ -117,6 +167,11 @@ export class BackupService {
 
       // A proxy has no world to flush.
       try {
+        let result: { size: number; sha256: string };
+        if (remote) {
+          emit("running", null, "Backing up on the remote host");
+          result = await remote.backups(serverId).create({ filename, jobId: job.id, title, actor: actor.username });
+        } else {
         const storage = await this.storage();
         const dest = storage.stagingPath(storageKey);
         await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -131,7 +186,7 @@ export class BackupService {
         }
         // Saving is off now, so nothing writes new private files while the archive runs.
         await this.servers.shareFiles(server);
-        const result = await createZip({
+        result = await createZip({
           sourceDir: server.directory,
           destination: dest,
           exclude: (rel) => isExcluded(rel),
@@ -139,6 +194,7 @@ export class BackupService {
         });
         if (!this.servers.agent.connected) throw new Error("Runtime connection lost during backup; world consistency cannot be confirmed");
         await storage.commit(storageKey);
+        }
         await this.db.update(backups).set({ status: "completed", size: result.size, sha256: result.sha256, completedAt: Date.now() }).where(eq(backups.id, id));
         emit("completed", 100, "Backup complete");
         await this.activity.event(serverId, "backup.completed", `Backup created (${(result.size / 1024 / 1024).toFixed(1)} MB, ${kind})`, { actor });
@@ -166,6 +222,8 @@ export class BackupService {
   async verify(id: string) {
     const row = await this.get(id);
     if (row.status !== "completed") return { ok: false, entries: 0, error: "Backup is not complete" };
+    const loc = this.remoteLocation(row);
+    if (loc) return this.remoteClient(loc.hostId).backups(loc.serverId).verify(loc.filename, row.sha256);
     return verifyZip(await this.filePath(row), row.sha256);
   }
 
@@ -178,7 +236,10 @@ export class BackupService {
     const row = await this.get(id);
     if (row.status !== "completed") throw conflict("Only completed backups can be restored");
     const server = await this.servers.row(row.serverId);
+    this.servers.requireHost(server);
     if (this.servers.agent.isRunning(server.id) || this.servers.status(server) === "orphaned") throw conflict("Stop the server before restoring a backup");
+    const loc = this.remoteLocation(row);
+    if (!!loc !== this.servers.isRemote(server)) throw conflict("This backup was made on a different host than the server runs on now");
 
     const title = `Restore ${server.name} from the backup of ${new Date(row.createdAt).toLocaleString(APP_LOCALE, { dateStyle: "medium", timeStyle: "short" })}`;
     await this.jobs.run({ kind: "server.restore", serverId: server.id, title, actor }, (job) => this.servers.withLock(server.id, "restore", async () => {
@@ -187,13 +248,23 @@ export class BackupService {
         if (status === "restoring" && message) job.progress(message, percent ?? null);
       };
       emit("restoring", null, "Verifying backup integrity");
-      const file = await this.filePath(row);
-      const check = await verifyZip(file, row.sha256);
+      const check = loc ? await this.remoteClient(loc.hostId).backups(loc.serverId).verify(loc.filename, row.sha256) : await verifyZip(await this.filePath(row), row.sha256);
       if (!check.ok) throw conflict(`Backup failed verification: ${check.error}`);
 
       emit("restoring", null, "Creating safety backup of current state");
       this.running.delete(server.id);
       await this.createUnlocked(server, actor);
+
+      if (loc) {
+        emit("restoring", null, "Restoring on the remote host");
+        await this.remoteClient(loc.hostId).backups(loc.serverId).restore({ filename: loc.filename, expectedSha256: row.sha256, jobId: job.id, title, actor: actor.username });
+        await this.servers.syncManagedProperties(await this.servers.row(server.id));
+        emit("restored", 100, "Restore complete");
+        await this.activity.event(server.id, "backup.restored", `Restored backup from ${new Date(row.createdAt).toLocaleString(APP_LOCALE, { dateStyle: "medium", timeStyle: "short" })}`, { actor, level: "warn" });
+        await this.activity.audit(actor, "backup.restore", id, { serverId: server.id });
+        return;
+      }
+      const file = await this.filePath(row);
 
       const staging = path.join(path.dirname(server.directory), `.restore-${server.id.slice(0, 8)}-${Date.now()}`);
       try {
@@ -226,14 +297,14 @@ export class BackupService {
   /** Drops a backup that only served as a part of something else (an application backup), without an audit entry. */
   async discard(id: string) {
     const row = await this.get(id);
-    await (await this.storage()).remove(row.storageKey);
+    await this.removeFile(row);
     await this.db.delete(backups).where(eq(backups.id, id));
   }
 
   async remove(id: string, actor: Actor) {
     const row = await this.get(id);
     if (row.status === "running") throw conflict("Backup is still running");
-    await (await this.storage()).remove(row.storageKey);
+    await this.removeFile(row);
     await this.db.delete(backups).where(eq(backups.id, id));
     await this.activity.audit(actor, "backup.delete", id, { serverId: row.serverId });
   }
@@ -246,9 +317,8 @@ export class BackupService {
     const safety = rows.filter((r) => r.status === "completed" && r.kind.startsWith("pre-") && Date.now() - r.createdAt > 7 * 86400_000);
     const doomed = [...regular.slice(limit), ...safety];
     const failed = rows.filter((r) => r.status === "failed" && Date.now() - r.createdAt > 86400_000);
-    const storage = await this.storage();
     for (const r of [...doomed, ...failed]) {
-      await storage.remove(r.storageKey);
+      await this.removeFile(r).catch(() => undefined);
       await this.db.delete(backups).where(eq(backups.id, r.id));
     }
     return doomed.length;
@@ -259,11 +329,11 @@ export class BackupService {
     const rows = await this.db.select().from(backups).where(eq(backups.status, "running"));
     const storage = await this.storage();
     for (const r of rows) {
-      await fsp.rm((await storage.localPath(r.storageKey)) + ".partial", { force: true });
+      if (!this.remoteLocation(r)) await fsp.rm((await storage.localPath(r.storageKey)) + ".partial", { force: true });
       await this.db.update(backups).set({ status: "failed", error: "Interrupted by an application restart" }).where(eq(backups.id, r.id));
     }
     // A restore cut short leaves its staging folder next to the server's folder.
-    for (const server of await this.servers.rows()) {
+    for (const server of (await this.servers.rows()).filter((s) => !this.servers.isRemote(s))) {
       const parent = path.dirname(server.directory);
       const prefix = `.restore-${server.id.slice(0, 8)}-`;
       for (const name of await fsp.readdir(parent).catch(() => [] as string[])) {

@@ -103,6 +103,8 @@ export const createServerSchema = z.object({
   autoStart: z.boolean().default(false),
   /** A prepared .mrpack (POST /api/modpacks/…); its Minecraft version and loader replace software, mcVersion and build. */
   modpackId: z.string().uuid().optional(),
+  /** The host that runs the server ("local" is the machine running the dashboard). */
+  hostId: z.string().min(1).max(64).default("local"),
 });
 export type CreateServerInput = z.input<typeof createServerSchema>;
 

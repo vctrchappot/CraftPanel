@@ -23,6 +23,7 @@ import { wsRoutes } from "./routes/ws";
 import { mapRoutes } from "./routes/maps";
 import { assistantRoutes } from "./routes/assistant";
 import { playerActionRoutes } from "./routes/player-actions";
+import { remoteGuard } from "./routes/remote-guard";
 import { hostRoutes } from "./routes/hosts";
 import { isHostPeer, isRequestOriginAllowed, isSecureRequest, isTrustedProxy } from "./deployment";
 
@@ -153,6 +154,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   });
 
   await app.register(async (api) => {
+    api.addHook("preHandler", remoteGuard(ctx));
     await authRoutes(api, ctx);
     await serverRoutes(api, ctx);
     await fileRoutes(api, ctx);

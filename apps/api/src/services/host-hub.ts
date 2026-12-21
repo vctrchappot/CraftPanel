@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { and, eq, hosts, servers, type Database } from "@craftpanel/database";
 import {
   AGENT_HEARTBEAT_MS,
@@ -20,6 +21,7 @@ import {
   type HostInfo,
   type ServerSandbox,
 } from "@craftpanel/server-runtime";
+import type { lanAddresses } from "@craftpanel/network";
 import { AppError, badRequest, conflict, LOCAL_HOST_ID, notFound, type FileEntry, type HostKind, type HostMetrics, type HostSummary, type ServerSoftware } from "@craftpanel/shared";
 import type { HostClient, HostNetwork, HostRegistry, HostTelemetry } from "./hosts";
 import { RemoteRuntimeAgent, type AgentTransport } from "./remote-agent";
@@ -88,6 +90,7 @@ export class RemoteHostClient implements HostClient {
     isPortAvailable: async (port: number, host?: string) => {
       return (await this.runtime.call("network.isPortAvailable", "", { port, ...(host ? { host } : {}) })) as boolean;
     },
+    addresses: async () => (await this.runtime.call("network.addresses")) as ReturnType<typeof lanAddresses>,
   };
 
   sandbox(_directory: string, _onDenied?: (rel: string) => Promise<void>): ServerSandbox {
@@ -120,8 +123,28 @@ export class RemoteHostClient implements HostClient {
     };
   }
 
+  private layoutCache: { serversDir: string; dataDir: string; platform: string } | null = null;
+
+  /** Where the agent keeps server directories and which path flavour it uses (fetched once per connection). */
+  async layout(): Promise<{ serversDir: string; dataDir: string; platform: string }> {
+    this.layoutCache ??= (await this.runtime.call("host.layout")) as { serversDir: string; dataDir: string; platform: string };
+    return this.layoutCache;
+  }
+
+  /** Path helpers matching the remote host's operating system. */
+  async paths(): Promise<typeof path.posix> {
+    return (await this.layout()).platform === "win32" ? path.win32 : path.posix;
+  }
+
+  /** Removes a server's whole directory on the host (only when CraftPanel created it). */
+  async destroyServerDir(serverId: string): Promise<void> {
+    await this.runtime.call("fs.destroy", serverId, {}, 120_000);
+  }
+
   /** Java detection/install and server installation executed directly on the remote host. */
   readonly install = {
+    ensureJava: (major: number, preferred?: string | null) =>
+      this.runtime.call("install.ensureJava", "", { major, ...(preferred ? { preferred } : {}) }, 600_000) as Promise<{ path: string }>,
     javaDetect: () => this.runtime.call("install.javaDetect", "", {}, 30_000) as Promise<unknown[]>,
     javaInstall: (major: number) => this.runtime.call("install.javaInstall", "", { major }, 600_000) as Promise<{ path: string; version: string; major: number; vendor: string | null }>,
     server: (serverId: string, opts: { directory: string; software: ServerSoftware; version: string; build?: string | null; javaPath?: string; acceptEula?: boolean; jobId?: string; title?: string; actor?: string | null }) =>
@@ -141,6 +164,8 @@ export class RemoteHostClient implements HostClient {
         this.runtime.call("backup.restore", serverId, opts, 600_000) as Promise<{ files: number; bytes: number }>,
       delete: (filename: string) =>
         this.runtime.call("backup.delete", serverId, { filename }) as Promise<null>,
+      pushToPanel: (opts: { filename: string; urlPath: string; token: string }) =>
+        this.runtime.call("backup.pushToPanel", serverId, opts, 600_000) as Promise<{ size: number; sha256: string }>,
     };
   }
 

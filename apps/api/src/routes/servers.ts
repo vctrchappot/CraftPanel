@@ -232,7 +232,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<IdParams>("/api/servers/:id/logs/latest", async (req, reply) => {
     requirePermission(req, "console.read");
     const r = await row(req.params.id);
-    const { stream, size } = await servers.sandbox(r).openRead("logs/latest.log");
+    const { stream, size } = await servers.files(r).openRead("logs/latest.log");
     return reply.header("Content-Type", "text/plain; charset=utf-8").header("Content-Length", size).header("Content-Disposition", `attachment; filename="${r.name.replace(/[^A-Za-z0-9_-]/g, "_")}-latest.log"`).send(stream);
   });
 
@@ -241,11 +241,14 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<IdParams>("/api/servers/:id/overview", async (req) => {
     requirePermission(req, "server.view");
     const r = await row(req.params.id);
-    const [storage, disk, backupList, events] = await Promise.all([
-      directorySize(r.directory),
-      freeDiskSpace(r.directory),
+    const remote = servers.remoteOrNull(r);
+    const connected = !remote || servers.agent.connectedFor(r.id);
+    const [storage, disk, backupList, events, lan] = await Promise.all([
+      remote ? (connected ? remote.remoteFs(r.id).size().catch(() => 0) : 0) : directorySize(r.directory),
+      remote ? (connected ? remote.telemetry.diskSpace(r.directory).catch(() => null) : null) : freeDiskSpace(r.directory),
       ctx.backups.list(r.id),
       ctx.activity.list({ serverId: r.id, limit: 15 }),
+      remote ? (connected ? remote.network.addresses().catch(() => []) : []) : lanAddresses(),
     ]);
     return {
       server: servers.detail(r),
@@ -254,7 +257,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
       disk,
       latestBackup: backupList.find((b) => b.status === "completed") ?? null,
       events,
-      addresses: connectionAddresses(r.port, r.bindAddress),
+      addresses: connectionAddresses(r.port, r.bindAddress, lan, !!remote),
       busy: servers.busy(r.id),
     };
   });
@@ -379,7 +382,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<IdParams>("/api/servers/:id/properties/export", async (req, reply) => {
     requirePermission(req, "server.view");
     const r = await row(req.params.id);
-    const text = (await servers.sandbox(r).readTextIfExists("server.properties")) ?? "";
+    const text = (await servers.files(r).readTextIfExists("server.properties")) ?? "";
     return reply.header("Content-Type", "text/plain; charset=utf-8").header("Content-Disposition", 'attachment; filename="server.properties"').send(redactProperties(text));
   });
 
@@ -661,13 +664,13 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
  * Addresses players can connect to. `lan` stays a plain list for older clients; `network` labels each one
  * (real LAN first, then VPN and virtual adapters such as WSL, Hyper-V, Docker or VirtualBox).
  */
-function connectionAddresses(port: number, bind: string): { local: string; lan: string[]; network: ConnectAddress[] } {
-  const lan = lanAddresses();
+function connectionAddresses(port: number, bind: string, lan: ReturnType<typeof lanAddresses> = lanAddresses(), remote = false): { local: string; lan: string[]; network: ConnectAddress[] } {
   const bound = bind && bind !== "0.0.0.0" ? [lan.find((a) => a.address === bind) ?? { address: bind, interface: "", ...classifyAdapter("", bind) }] : lan;
   const network = bound
     .filter((a) => isPrivateIPv4(a.address) || isCgnatIPv4(a.address))
     .map((a): ConnectAddress => ({ address: formatAddress(a.address, port), kind: a.kind, label: a.label, ...(a.interface ? { interface: a.interface } : {}) }));
-  return { local: formatAddress("localhost", port), lan: network.map((a) => a.address), network };
+  // "localhost" only means the server on the dashboard's own machine.
+  return { local: formatAddress(remote ? (network[0] ? network[0].address.replace(/:\d+$/, "") : "") : "localhost", port), lan: network.map((a) => a.address), network };
 }
 
 function redactProperties(text: string) {

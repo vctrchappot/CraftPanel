@@ -110,6 +110,17 @@ export interface ServerSummary {
   restartRequired: boolean;
   /** Changes whenever the server's icon (`server-icon.png`) does; null when it has none. Append it to the icon URL. */
   iconVersion: number | null;
+  /** The host the server runs on ("local" for the machine running the dashboard). */
+  hostId: string;
+  hostName: string | null;
+}
+
+/** A host that can take a new server: the dashboard machine or a connected remote host. */
+export interface HostChoice {
+  id: string;
+  name: string;
+  kind: HostKind;
+  hostInfo: HostSummary["hostInfo"];
 }
 
 export interface ServerDetail extends ServerSummary {
@@ -230,6 +241,8 @@ export interface ServerOverviewMetrics {
   tps: number | null;
   mspt: number | null;
   iconVersion: number | null;
+  hostId: string;
+  hostName: string | null;
 }
 
 export interface SystemMetricsResponse {

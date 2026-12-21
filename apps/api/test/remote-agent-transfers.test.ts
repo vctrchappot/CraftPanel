@@ -134,7 +134,8 @@ describe("remote agent backups, jobs & signed HTTP transfers (Phase D)", () => {
     const jobId = crypto.randomUUID();
     const created = await backups.create({ filename: "snap-1.zip", jobId, title: "Remote backup", actor: "owner" });
     expect(created.size).toBeGreaterThan(0);
-    expect(created.files).toBeGreaterThanOrEqual(3);
+    // server.properties and the world; the .craftpanel marker never goes into an archive (as with local backups).
+    expect(created.files).toBeGreaterThanOrEqual(2);
 
     // Poll for async job.progress persistence.
     const pollEnd = Date.now() + 2000;

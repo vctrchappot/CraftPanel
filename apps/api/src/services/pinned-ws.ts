@@ -18,9 +18,16 @@ export function normalizePin(pin: string | null | undefined): string | null {
   return clean;
 }
 
+/** SHA-256 of the certificate's SubjectPublicKeyInfo (what `openssl x509 -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256` prints). */
 export function certSpkiSha256(cert: PeerCertificate): string | null {
-  if (!cert || !cert.pubkey || cert.pubkey.length === 0) return null;
-  return crypto.createHash("sha256").update(cert.pubkey).digest("hex");
+  // Node's own `pubkey` field is the bare key for some key types, so the SPKI is taken from the certificate itself.
+  if (!cert || !cert.raw || cert.raw.length === 0) return null;
+  try {
+    const spki = new crypto.X509Certificate(cert.raw).publicKey.export({ type: "spki", format: "der" });
+    return crypto.createHash("sha256").update(spki).digest("hex");
+  } catch {
+    return null;
+  }
 }
 
 function verifyPinnedSocket(socket: TLSSocket, pin: string): void {
@@ -89,7 +96,7 @@ export async function pinnedJsonPost(
         const check = () => {
           try { verifyPinnedSocket(tls, pin); } catch (err) { failed = true; reject(err); }
         };
-        if (tls.authorized || tls.getPeerCertificate(false)?.pubkey?.length) check();
+        if (tls.authorized || tls.getPeerCertificate(false)?.raw?.length) check();
         else tls.once("secureConnect", check);
       });
     }
@@ -106,7 +113,7 @@ function attachPinCheck(req: http.ClientRequest, url: URL, pin: string | null, o
     const check = () => {
       try { verifyPinnedSocket(tls, pin); } catch (err) { onFail(err as Error); }
     };
-    if (tls.authorized || tls.getPeerCertificate(false)?.pubkey?.length) check();
+    if (tls.authorized || tls.getPeerCertificate(false)?.raw?.length) check();
     else tls.once("secureConnect", check);
   });
 }
@@ -321,7 +328,7 @@ class PinnedWsClient
   constructor(url: URL, pin: string, private maxBytes: number) {
     super();
     const key = crypto.randomBytes(16).toString("base64");
-    const expectedAccept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0C5B11CB").digest("base64");
+    const expectedAccept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
     this.req = https.request({
       hostname: url.hostname,
       port: url.port ? Number(url.port) : 443,
@@ -340,14 +347,14 @@ class PinnedWsClient
       const check = () => {
         try { verifyPinnedSocket(tls, pin); } catch (err) { this.fail(err as Error); }
       };
-      if (tls.getPeerCertificate(false)?.pubkey?.length) check();
+      if (tls.getPeerCertificate(false)?.raw?.length) check();
       else tls.once("secureConnect", check);
     });
     this.req.on("upgrade", (res, socket, head) => {
       if (this.closed) { socket.destroy(); return; }
       if (res.headers["sec-websocket-accept"] !== expectedAccept) {
         socket.destroy();
-        this.fail(new Error("Invalid WebSocket upgrade response"));
+        this.fail(new Error(`Invalid WebSocket upgrade response (HTTP ${res.statusCode}, accept ${String(res.headers["sec-websocket-accept"] ?? "missing")}, expected ${expectedAccept})`));
         return;
       }
       this.sock = socket;
