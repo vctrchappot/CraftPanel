@@ -141,6 +141,7 @@ async function main() {
     ctx.maps.stop();
     await ctx.rules.stop();
     await ctx.monitoring.stop();
+    await ctx.hostHub.closeAll();
     ctx.updates.stop();
     await ctx.agent.disconnect();
     await app.close();

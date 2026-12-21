@@ -42,6 +42,19 @@ await build({
 });
 
 await build({
+  entryPoints: [path.join(here, "src/agent.ts")],
+  outfile: path.join(dist, "agent.js"),
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  minify: true,
+  keepNames: true,
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  logLevel: "info",
+});
+
+await build({
   entryPoints: [path.join(here, "src/recovery-cli.ts")],
   outfile: path.join(dist, "recovery.js"),
   bundle: true,

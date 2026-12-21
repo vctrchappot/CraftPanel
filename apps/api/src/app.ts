@@ -10,6 +10,7 @@ import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
 import { AppError } from "@craftpanel/shared";
 import { PathError } from "@craftpanel/backup";
+import { AGENT_MAX_FRAME_BYTES } from "@craftpanel/server-runtime";
 import { isClientAllowed, isPrivateAddress, normalizeIp } from "@craftpanel/network";
 import { SESSION_COOKIE, safeEqual } from "./auth/sessions";
 import type { AppContext } from "./context";
@@ -22,10 +23,11 @@ import { wsRoutes } from "./routes/ws";
 import { mapRoutes } from "./routes/maps";
 import { assistantRoutes } from "./routes/assistant";
 import { playerActionRoutes } from "./routes/player-actions";
+import { hostRoutes } from "./routes/hosts";
 import { isHostPeer, isRequestOriginAllowed, isSecureRequest, isTrustedProxy } from "./deployment";
 
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const CSRF_EXEMPT = new Set(["/api/auth/login", "/api/auth/setup"]);
+const CSRF_EXEMPT = new Set(["/api/auth/login", "/api/auth/setup", "/api/agent/pair"]);
 
 export interface BuildOptions {
   logger?: boolean | object;
@@ -96,7 +98,8 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   if (ctx.config.corsOrigins.length) await app.register(cors, { origin: ctx.config.corsOrigins, credentials: true, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] });
   await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
   await app.register(multipart);
-  await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
+  // Browser /api/ws enforces an 8 KiB message cap inside its handler; agent snapshots may be up to 4 MiB.
+  await app.register(websocket, { options: { maxPayload: AGENT_MAX_FRAME_BYTES } });
 
   app.decorateRequest("user", null);
 
@@ -115,7 +118,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
       // Defense in depth: reject cross-site requests by Origin, then require the CSRF token.
       if (!isRequestOriginAllowed(req, ctx.config)) throw new AppError(403, "bad_origin", "Cross-origin request rejected");
       const path = req.url.split("?")[0];
-      if (!CSRF_EXEMPT.has(path) && req.user) {
+      if (!CSRF_EXEMPT.has(path) && !path.startsWith("/api/agent/transfers/") && req.user) {
         const token = req.headers["x-csrf-token"];
         if (typeof token !== "string" || !safeEqual(token, req.user.csrfToken)) throw new AppError(403, "csrf", "Invalid or missing CSRF token. Reload the page.");
       }
@@ -159,6 +162,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     await mapRoutes(api, ctx);
     await assistantRoutes(api, ctx);
     await playerActionRoutes(api, ctx);
+    await hostRoutes(api, ctx);
     api.get("/api/health", async () => ({ ok: true }));
     api.get("/api/ready", async (_req, reply) => {
       let ready = opts.isReady?.() ?? true;

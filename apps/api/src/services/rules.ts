@@ -35,6 +35,7 @@ import type { MapService } from "./map";
 import type { MonitoringService } from "./monitoring";
 import type { NotificationService } from "./notifications";
 import type { ServerService } from "./servers";
+import type { HostRegistry } from "./hosts";
 import { SleepListener } from "./sleep-listener";
 
 type Row = typeof rules.$inferSelect;
@@ -64,6 +65,7 @@ export class RuleService {
     private notifications: NotificationService,
     private activity: ActivityService,
     private monitoring?: MonitoringService,
+    private hosts?: HostRegistry,
   ) {
     // A manual start (or any other) has to find the port free.
     servers.hooks.prepareStart.push((id) => this.disarm(id));
@@ -181,9 +183,12 @@ export class RuleService {
     const agent = this.servers.agent;
     const info = agent.info(row.id);
     const m = agent.latestMetrics(row.id);
+    const client = this.hosts?.get(row.hostId);
     const total = detectHost().memoryBytes;
     const free = Math.min(os.freemem(), total);
-    const disk = needs.disk ? await freeDiskSpace(row.directory).catch(() => null) : null;
+    const disk = needs.disk
+      ? await (client ? client.telemetry.diskSpace(row.directory) : freeDiskSpace(row.directory).catch(() => null))
+      : null;
     return {
       players: info.players.length,
       tps: m && m.tps !== null && Date.now() - m.ts < TPS_MAX_AGE_MS ? m.tps : null,
@@ -236,7 +241,7 @@ export class RuleService {
     }
   }
 
-  private async historyMet(serverId: string, w: RuleHistoryCondition, now: number): Promise<boolean> {
+  private async historyMet(serverId: string, hostId: string, w: RuleHistoryCondition, now: number): Promise<boolean> {
     if (!this.monitoring) return false;
     const range = w.windowHours === 168 ? "7d" : "24h";
     if (w.kind === "tps-history") {
@@ -244,7 +249,7 @@ export class RuleService {
       const serverBuckets: MetricBucket[] = h.range === "1h" ? [] : h.buckets;
       return evaluateHistoryCondition(w, { serverBuckets }, now).met;
     }
-    const h = await this.monitoring.hostHistory(range);
+    const h = await this.monitoring.hostHistory(range, hostId);
     const hostBuckets: HostMetricBucket[] = h.range === "1h" ? [] : h.buckets;
     return evaluateHistoryCondition(w, { hostBuckets }, now).met;
   }
@@ -253,7 +258,7 @@ export class RuleService {
     if (this.busy.has(r.id)) return;
     const before = this.runs.get(r.id) ?? (r.active ? { since: now, fired: true } : IDLE_RUN);
     const evalSnap: RuleSnapshot = isHistoryCondition(def.when)
-      ? { ...snap, historyMet: await this.historyMet(row.id, def.when, now) }
+      ? { ...snap, historyMet: await this.historyMet(row.id, row.hostId, def.when, now) }
       : snap;
     const holdMs = isHistoryCondition(def.when) || def.when.kind === "uptime" ? 0 : def.forMinutes * 60_000;
     const step = stepRule(before, conditionMet(def, evalSnap), now, holdMs);

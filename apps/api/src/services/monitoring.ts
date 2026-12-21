@@ -2,6 +2,7 @@ import os from "node:os";
 import { and, eq, gte, hostMetricBuckets, lt, metricBuckets, sql, type Database } from "@craftpanel/database";
 import { detectHost, freeDiskSpace } from "@craftpanel/server-runtime";
 import {
+  LOCAL_HOST_ID,
   METRIC_RANGE_MS,
   METRIC_RESOLUTION_MS,
   type HostMetricBucket,
@@ -14,6 +15,7 @@ import {
   type ServerStatus,
 } from "@craftpanel/shared";
 import type { ServerService } from "./servers";
+import type { HostRegistry } from "./hosts";
 
 export const MINUTE = 60_000;
 export const HOUR = 3_600_000;
@@ -43,7 +45,7 @@ export interface HostTotals {
   diskUsedSum: number; diskUsedN: number; diskUsedMax: number | null;
   diskTotal: number | null;
 }
-interface HostPending extends HostTotals { ts: number }
+interface HostPending extends HostTotals { hostId: string; ts: number }
 
 const empty = (): Totals => ({
   cpuSum: 0, cpuN: 0, cpuMax: null,
@@ -127,7 +129,7 @@ const totalsOf = (row: typeof metricBuckets.$inferSelect): Totals => {
 };
 
 const hostTotalsOf = (row: typeof hostMetricBuckets.$inferSelect): HostTotals => {
-  const { resolution: _r, ts: _t, ...t } = row;
+  const { hostId: _h, resolution: _r, ts: _t, ...t } = row;
   return t;
 };
 
@@ -172,10 +174,10 @@ export class MonitoringService {
   private current = new Map<string, Pending>();
   /** Finished server minutes not written yet. */
   private ready: Pending[] = [];
-  /** Raw host samples from the last hour. */
-  private hostSamples: HostMetrics[] = [];
-  /** The host minute being collected. */
-  private currentHost: HostPending | null = null;
+  /** Raw host samples from the last hour, per host. */
+  private hostSamples = new Map<string, HostMetrics[]>();
+  /** The host minute being collected, per host. */
+  private currentHost = new Map<string, HostPending>();
   /** Finished host minutes not written yet. */
   private readyHost: HostPending[] = [];
   private prevCpu: { idle: number; total: number } | null = null;
@@ -193,6 +195,7 @@ export class MonitoringService {
     private servers: ServerService,
     private dataDir: string = process.cwd(),
     private now: () => number = Date.now,
+    private hosts?: HostRegistry,
   ) {
     servers.hooks.deleted.push(async (id) => {
       this.unwatch(id);
@@ -211,8 +214,12 @@ export class MonitoringService {
     agent.on("connection", this.onConnection);
     this.syncAll();
     this.prevCpu = cpuTotals();
-    void this.sampleHost().catch(() => undefined);
-    this.hostTimer = setInterval(() => void this.sampleHost().catch(() => undefined), HOST_SAMPLE_MS);
+    const sampleAll = () => {
+      const ids = this.hosts ? this.hosts.connected().map((h) => h.id) : [LOCAL_HOST_ID];
+      for (const hostId of ids) void this.sampleHost(hostId).catch(() => undefined);
+    };
+    sampleAll();
+    this.hostTimer = setInterval(sampleAll, HOST_SAMPLE_MS);
     this.hostTimer.unref();
     this.timer = setInterval(() => void this.tick().catch(() => undefined), FLUSH_MS);
     this.timer.unref();
@@ -266,19 +273,34 @@ export class MonitoringService {
     addSample(bucket, m);
   }
 
-  recordHost(m: HostMetrics) {
-    this.hostSamples.push(m);
-    if (this.hostSamples.length > HOST_RAW_MAX) this.hostSamples.splice(0, this.hostSamples.length - HOST_RAW_MAX);
-    const ts = Math.floor(m.ts / MINUTE) * MINUTE;
-    if (this.currentHost && this.currentHost.ts !== ts) {
-      this.readyHost.push(this.currentHost);
-      this.currentHost = null;
+  recordHost(m: HostMetrics, hostId = LOCAL_HOST_ID) {
+    let list = this.hostSamples.get(hostId);
+    if (!list) {
+      list = [];
+      this.hostSamples.set(hostId, list);
     }
-    if (!this.currentHost) this.currentHost = { ts, ...emptyHost() };
-    addHostSample(this.currentHost, m);
+    list.push(m);
+    if (list.length > HOST_RAW_MAX) list.splice(0, list.length - HOST_RAW_MAX);
+    const ts = Math.floor(m.ts / MINUTE) * MINUTE;
+    let bucket = this.currentHost.get(hostId);
+    if (bucket && bucket.ts !== ts) {
+      this.readyHost.push(bucket);
+      bucket = undefined;
+    }
+    if (!bucket) {
+      bucket = { hostId, ts, ...emptyHost() };
+      this.currentHost.set(hostId, bucket);
+    }
+    addHostSample(bucket, m);
   }
 
-  async sampleHost(): Promise<HostMetrics> {
+  async sampleHost(hostId = LOCAL_HOST_ID): Promise<HostMetrics> {
+    const client = this.hosts?.get(hostId);
+    if (client) {
+      const m = await client.telemetry.sample();
+      this.recordHost(m, hostId);
+      return m;
+    }
     const cur = cpuTotals();
     let cpuPercent: number | null = null;
     if (this.prevCpu) {
@@ -300,7 +322,7 @@ export class MonitoringService {
       diskUsedBytes: disk ? Math.max(0, disk.total - disk.free) : null,
       diskTotalBytes: disk?.total ?? null,
     };
-    this.recordHost(m);
+    this.recordHost(m, hostId);
     return m;
   }
 
@@ -322,9 +344,11 @@ export class MonitoringService {
         this.current.delete(id);
       }
     }
-    if (this.currentHost && (all || this.currentHost.ts < minute)) {
-      this.readyHost.push(this.currentHost);
-      this.currentHost = null;
+    for (const [hostId, bucket] of this.currentHost) {
+      if (all || bucket.ts < minute) {
+        this.readyHost.push(bucket);
+        this.currentHost.delete(hostId);
+      }
     }
     const batch = this.ready;
     this.ready = [];
@@ -349,12 +373,12 @@ export class MonitoringService {
   }
 
   private async writeHost(p: HostPending) {
-    const { ts, ...totals } = p;
+    const { hostId, ts, ...totals } = p;
     for (const resolution of [MINUTE, HOUR]) {
       await this.db
         .insert(hostMetricBuckets)
-        .values({ resolution, ts: Math.floor(ts / resolution) * resolution, ...totals })
-        .onConflictDoUpdate({ target: [hostMetricBuckets.resolution, hostMetricBuckets.ts], set: MERGE_HOST });
+        .values({ hostId, resolution, ts: Math.floor(ts / resolution) * resolution, ...totals })
+        .onConflictDoUpdate({ target: [hostMetricBuckets.hostId, hostMetricBuckets.resolution, hostMetricBuckets.ts], set: MERGE_HOST });
     }
   }
 
@@ -390,11 +414,11 @@ export class MonitoringService {
     return { range, resolutionMs, buckets };
   }
 
-  /** History of the host machine for a range: raw samples for the last hour, buckets beyond. */
-  async hostHistory(range: MetricRange): Promise<HostMetricHistory> {
+  /** History of a host machine for a range: raw samples for the last hour, buckets beyond. */
+  async hostHistory(range: MetricRange, hostId = LOCAL_HOST_ID): Promise<HostMetricHistory> {
     if (range === "1h") {
       const cutoff = this.now() - HOUR;
-      return { range, samples: this.hostSamples.filter((s) => s.ts >= cutoff) };
+      return { range, samples: (this.hostSamples.get(hostId) ?? []).filter((s) => s.ts >= cutoff) };
     }
     const resolutionMs = METRIC_RESOLUTION_MS[range];
     const from = Math.floor((this.now() - METRIC_RANGE_MS[range]) / resolutionMs) * resolutionMs;
@@ -402,14 +426,17 @@ export class MonitoringService {
     const rows = await this.db
       .select()
       .from(hostMetricBuckets)
-      .where(and(eq(hostMetricBuckets.resolution, resolutionMs), gte(hostMetricBuckets.ts, from)))
+      .where(and(eq(hostMetricBuckets.hostId, hostId), eq(hostMetricBuckets.resolution, resolutionMs), gte(hostMetricBuckets.ts, from)))
       .orderBy(hostMetricBuckets.ts);
     const byTs = new Map<number, HostTotals>(rows.map((r) => [r.ts, hostTotalsOf(r)]));
-    const unwritten = [...this.readyHost, ...(this.currentHost ? [this.currentHost] : [])];
+    const unwritten = [
+      ...this.readyHost.filter((p) => p.hostId === hostId),
+      ...[this.currentHost.get(hostId)].filter((p): p is HostPending => !!p),
+    ];
     for (const p of unwritten) {
       const ts = Math.floor(p.ts / resolutionMs) * resolutionMs;
       if (ts < from) continue;
-      const { ts: _t, ...totals } = p;
+      const { hostId: _h, ts: _t, ...totals } = p;
       const into = byTs.get(ts);
       if (into) combineHost(into, totals);
       else byTs.set(ts, { ...totals });

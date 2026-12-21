@@ -6,6 +6,7 @@ export * from "./host";
 export * from "./sandbox";
 export * from "./paths";
 export * from "./protocol";
+export * from "./remote-protocol";
 export * from "./client";
 export * from "./service";
 export * from "./isolation";

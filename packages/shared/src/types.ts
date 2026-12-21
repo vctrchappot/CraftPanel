@@ -6,6 +6,35 @@ export type { ServerSoftware };
 
 export type Edition = "java";
 
+export const LOCAL_HOST_ID = "local";
+export type HostKind = "local" | "remote";
+export type HostStatus = "pending" | "online" | "offline" | "revoked";
+
+export interface HostSummary {
+  id: string;
+  name: string;
+  kind: HostKind;
+  status: HostStatus;
+  keyFingerprint: string | null;
+  agentVersion: string | null;
+  runtimeProtocol: number | null;
+  runtimeBuild: string | null;
+  hostInfo: {
+    arch: string;
+    cpus: number;
+    cpuModel: string | null;
+    memoryBytes: number;
+    physicalMemoryBytes: number;
+    memoryLimited: boolean;
+    board: string | null;
+  } | null;
+  lastSeenAt: number | null;
+  lastError: string | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** A server behind a Velocity proxy. `name` is how the proxy (and `/server <name>`) calls it. */
 export interface ProxyBackend {
   serverId: string;

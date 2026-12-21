@@ -51,8 +51,31 @@ export const sessions = sqliteTable(
   (t) => [index("sessions_user_idx").on(t.userId)],
 );
 
+export const hosts = sqliteTable("hosts", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  kind: text("kind", { enum: ["local", "remote"] }).notNull(),
+  status: text("status", { enum: ["pending", "online", "offline", "revoked"] }).notNull(),
+  publicKey: text("public_key"),
+  keyFingerprint: text("key_fingerprint"),
+  pairingTokenHash: text("pairing_token_hash"),
+  pairingExpiresAt: integer("pairing_expires_at"),
+  agentVersion: text("agent_version"),
+  runtimeProtocol: integer("runtime_protocol"),
+  runtimeBuild: text("runtime_build"),
+  hostInfoJson: text("host_info_json"),
+  isolationJson: text("isolation_json"),
+  limitsJson: text("limits_json"),
+  lastSeenAt: integer("last_seen_at"),
+  lastError: text("last_error"),
+  enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export const servers = sqliteTable("servers", {
   id: text("id").primaryKey(),
+  hostId: text("host_id").notNull().default("local"),
   name: text("name").notNull(),
   description: text("description").notNull().default(""),
   edition: text("edition").notNull().default("java"),
@@ -241,6 +264,7 @@ export const metricBuckets = sqliteTable(
 export const hostMetricBuckets = sqliteTable(
   "host_metric_buckets",
   {
+    hostId: text("host_id").notNull().default("local"),
     resolution: integer("resolution").notNull(),
     ts: integer("ts").notNull(),
     cpuSum: real("cpu_sum").notNull().default(0),
@@ -255,7 +279,7 @@ export const hostMetricBuckets = sqliteTable(
     diskUsedMax: real("disk_used_max"),
     diskTotal: real("disk_total"),
   },
-  (t) => [primaryKey({ columns: [t.resolution, t.ts] })],
+  (t) => [primaryKey({ columns: [t.hostId, t.resolution, t.ts] })],
 );
 
 /** Long operations (apps/api/src/services/jobs.ts): what ran, for whom, how far it got and how it ended. */
@@ -263,6 +287,7 @@ export const jobs = sqliteTable(
   "jobs",
   {
     id: text("id").primaryKey(),
+    hostId: text("host_id"),
     kind: text("kind").notNull(),
     serverId: text("server_id"),
     title: text("title").notNull(),

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { appSettingsSchema, backupCreateSchema, badRequest, canAccess, METRIC_RANGES, notFound, CRAFTPANEL_VERSION, scheduleSchema, SOFTWARE_INFO, type ConnectAddress, type MetricRange, type ScheduleInfo, type ServerOverviewMetrics, type SystemMetricsResponse } from "@craftpanel/shared";
+import { appSettingsSchema, backupCreateSchema, badRequest, canAccess, LOCAL_HOST_ID, METRIC_RANGES, notFound, CRAFTPANEL_VERSION, scheduleSchema, SOFTWARE_INFO, type ConnectAddress, type MetricRange, type ScheduleInfo, type ServerOverviewMetrics, type SystemMetricsResponse } from "@craftpanel/shared";
 import { nextRuns, validateCron } from "@craftpanel/scheduler";
 import { getProvider, log4shellMitigation, PROVIDERS } from "@craftpanel/minecraft-providers";
 import { SETTING_GROUPS, SETTINGS } from "@craftpanel/config";
@@ -189,11 +189,12 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     };
   });
 
-  app.get<{ Querystring: { range?: string } }>("/api/system/metrics", async (req): Promise<SystemMetricsResponse> => {
+  app.get<{ Querystring: { range?: string; hostId?: string } }>("/api/system/metrics", async (req): Promise<SystemMetricsResponse> => {
     const me = requireUser(req);
     const raw = req.query.range ?? "1h";
     if (!(METRIC_RANGES as readonly string[]).includes(raw)) throw badRequest(`Unknown range: ${raw}`, `Use one of: ${METRIC_RANGES.join(", ")}.`);
-    const host = await ctx.monitoring.hostHistory(raw as MetricRange);
+    const hostId = req.query.hostId || LOCAL_HOST_ID;
+    const host = await ctx.monitoring.hostHistory(raw as MetricRange, hostId);
     const rows = (await ctx.servers.rows()).filter((r) => canSee(me, r.id));
     const servers: ServerOverviewMetrics[] = rows.map((r) => {
       const summary = ctx.servers.summary(r);

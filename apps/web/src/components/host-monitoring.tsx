@@ -4,16 +4,19 @@ import * as React from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick } from "lucide-react";
-import { Panel, Section, SegmentedControl, Skeleton } from "@craftpanel/ui";
+import { Panel, NativeSelect, Section, SegmentedControl, Skeleton } from "@craftpanel/ui";
 import {
+  LOCAL_HOST_ID,
   METRIC_RANGE_MS,
   softwareLabel,
   type HostMetricBucket,
   type HostMetrics,
+  type HostSummary,
   type ServerOverviewMetrics,
   type SystemMetricsResponse,
 } from "@craftpanel/shared";
 import { api } from "@/lib/api";
+import { useCan } from "@/lib/auth";
 import { formatBytes } from "@/lib/format";
 import { MetricChart, type Point } from "./charts";
 import { StatusBadge } from "./status";
@@ -103,12 +106,23 @@ const ACTIVE_ORDER: Record<ServerOverviewMetrics["status"], number> = {
 
 export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
   const [range, setRange] = React.useState<ChartRange>("15m");
+  const [hostId, setHostId] = React.useState<string>(LOCAL_HOST_ID);
+  const canHosts = useCan("app.configure");
+  const hostsQuery = useQuery({
+    queryKey: ["hosts"],
+    queryFn: () => api.get<HostSummary[]>("/api/hosts"),
+    enabled: canHosts,
+    staleTime: 30_000,
+  });
+  const hosts = hostsQuery.data ?? [];
+  const showHostPicker = hosts.length > 1;
+  const activeHostId = showHostPicker && hosts.some((h) => h.id === hostId) ? hostId : LOCAL_HOST_ID;
   const long = isStored(range);
   const apiRange = long ? range : "1h";
 
   const metrics = useQuery({
-    queryKey: ["system-metrics", apiRange],
-    queryFn: () => api.get<SystemMetricsResponse>(`/api/system/metrics?range=${apiRange}`),
+    queryKey: ["system-metrics", apiRange, activeHostId],
+    queryFn: () => api.get<SystemMetricsResponse>(`/api/system/metrics?range=${apiRange}&hostId=${encodeURIComponent(activeHostId)}`),
     refetchInterval: long ? 60_000 : 15_000,
   });
 
@@ -164,12 +178,28 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
       title="Host history"
       description={long ? RANGE_TEXT[range] : "Machine CPU, memory and disk usage, sampled continuously even when no dashboard is open."}
       actions={
-        <SegmentedControl
-          aria-label="Host history time range"
-          value={range}
-          onValueChange={(v) => setRange(v as ChartRange)}
-          options={RANGES.map(([label, value]) => ({ label, value }))}
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          {showHostPicker && (
+            <NativeSelect
+              aria-label="Select host"
+              value={activeHostId}
+              onChange={(e) => setHostId(e.target.value)}
+              className="h-8 w-auto min-w-[140px]"
+            >
+              {hosts.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}{h.id === LOCAL_HOST_ID ? " (local)" : h.status === "offline" ? " (offline)" : ""}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+          <SegmentedControl
+            aria-label="Host history time range"
+            value={range}
+            onValueChange={(v) => setRange(v as ChartRange)}
+            options={RANGES.map(([label, value]) => ({ label, value }))}
+          />
+        </div>
       }
     >
       {metrics.isLoading && !data ? (
