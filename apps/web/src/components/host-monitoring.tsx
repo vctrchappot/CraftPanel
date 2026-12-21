@@ -283,7 +283,10 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
             />
           </div>
 
-          {overviewServers.length > 0 && (
+          {overviewServers.length > 0 && (() => {
+            // Servers on other hosts: show where each one runs, but only when there is more than one place.
+            const multiHost = new Set(overviewServers.map((s) => s.hostId)).size > 1;
+            return (
             <Panel className="overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
                 <h3 className="text-[13px] font-medium">All servers at a glance</h3>
@@ -298,6 +301,7 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                   <thead className="border-b border-border text-xs text-muted-foreground">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Server</th>
+                      {multiHost && <th className="px-3 py-2.5 font-medium">Host</th>}
                       <th className="px-3 py-2.5 font-medium">Status</th>
                       <th className="px-3 py-2.5 text-right font-medium">Players</th>
                       <th className="px-3 py-2.5 text-right font-medium">CPU</th>
@@ -319,6 +323,7 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                             </div>
                           </Link>
                         </td>
+                        {multiHost && <td className="px-3 py-2.5 text-muted-foreground">{srv.hostName ?? srv.hostId}</td>}
                         <td className="px-3 py-2.5">
                           <StatusBadge status={srv.status} />
                         </td>
@@ -350,7 +355,8 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                 </table>
               </div>
             </Panel>
-          )}
+            );
+          })()}
         </div>
       )}
     </Section>

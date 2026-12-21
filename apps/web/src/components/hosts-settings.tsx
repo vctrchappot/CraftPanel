@@ -93,6 +93,10 @@ export function HostsSettings() {
   );
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://panel.example";
+  // Linux: the installer sets up the runtime and the agent as services. Elsewhere the agent is paired and started by hand.
+  const installCommand = pairing
+    ? `curl -fsSL https://github.com/vctrchappot/CraftPanel/releases/latest/download/install.sh | sudo bash -s -- --agent --url ${origin} --token ${pairing.pairingToken}`
+    : "";
   const pairCommand = pairing
     ? `node apps/api/dist/agent.js pair --url ${origin} --token ${pairing.pairingToken}`
     : "";
@@ -217,8 +221,18 @@ export function HostsSettings() {
         <Callout variant="warning" icon={<KeyRound />} title={`Pair “${pairing.hostName}”`}>
           <div className="space-y-2 text-[13px]">
             <p>
-              Run this command on the target machine before <strong>{formatDateTime(pairing.expiresAt)}</strong>. The token is single-use and will not be shown again.
-              For self-signed HTTPS on a private LAN, append <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">--pin &lt;spki-sha256&gt;</code>.
+              Run this on the <strong>Linux</strong> machine before <strong>{formatDateTime(pairing.expiresAt)}</strong>. The token is single-use and will not be shown again.
+              The dashboard must be reachable there over HTTPS; for a self-signed certificate append <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs">--pin &lt;spki-sha256&gt;</code>.
+            </p>
+            <div className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2">
+              <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs">{installCommand}</code>
+              <Button size="sm" variant="secondary" onClick={() => copyText(installCommand, "Install command")}>
+                <Copy /> Copy
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Windows or macOS, or a machine that already runs CraftPanel's runtime: pair by hand, then start the agent with{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">node apps/api/dist/agent.js run</code>.
             </p>
             <div className="flex items-center gap-2 rounded-md border border-border bg-background px-3 py-2">
               <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs">{pairCommand}</code>
@@ -226,9 +240,6 @@ export function HostsSettings() {
                 <Copy /> Copy
               </Button>
             </div>
-            <p className="text-xs text-muted-foreground">
-              Then start the agent with <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">node apps/api/dist/agent.js run</code> (or enable <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">craftpanel-agent.service</code> on Linux).
-            </p>
             <Button size="sm" variant="secondary" onClick={() => setPairing(null)}>
               Done
             </Button>
