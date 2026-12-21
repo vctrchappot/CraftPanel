@@ -12,6 +12,13 @@
 #   --archive FILE    CRAFTPANEL_ARCHIVE          install a downloaded craftpanel-vX.Y.Z.tar.gz
 #   --port N          CRAFTPANEL_PORT             dashboard port (default 8080)
 #   --uninstall                                   remove the service and app, keep all data
+#   --agent           CRAFTPANEL_AGENT            install this machine as a remote host for another CraftPanel dashboard:
+#                                                 the runtime and "craftpanel-agent" run here, the dashboard does not.
+#                                                 Create the host in the dashboard (Settings → Hosts) and pass what it shows:
+#   --url URL         CRAFTPANEL_AGENT_URL        the dashboard's address, e.g. https://panel.example.com
+#   --token TOKEN     CRAFTPANEL_AGENT_TOKEN      the single-use pairing token (valid 15 minutes)
+#   --pin SHA256      CRAFTPANEL_AGENT_PIN        pin a self-signed dashboard certificate (SPKI SHA-256, optional)
+#                     Updating an agent machine later needs only: sudo /opt/craftpanel/update.sh
 #                     CRAFTPANEL_GAME_ACCOUNTS    game accounts to provide, one per server (default 32)
 #
 # Updates can also be started from the dashboard (Settings → Updates): CraftPanel then creates
@@ -31,6 +38,7 @@ CONFIG_DIR=/etc/craftpanel
 ENV_FILE=$CONFIG_DIR/craftpanel.env
 UNIT_FILE=/etc/systemd/system/craftpanel.service
 RUNTIME_UNIT=/etc/systemd/system/craftpanel-runtime.service
+AGENT_UNIT=/etc/systemd/system/craftpanel-agent.service
 SERVICE_USER=craftpanel
 UPDATE_DIR=$DATA_DIR/update
 LOG_DIR=/var/log/craftpanel
@@ -77,6 +85,8 @@ write_result() {
 # Everything runs inside main, so a partially downloaded script does nothing.
 main() {
   local version=${CRAFTPANEL_INSTALL_VERSION:-} archive=${CRAFTPANEL_ARCHIVE:-} port=${CRAFTPANEL_PORT:-} uninstall=false from_dashboard=false checkout="" allow_runtime_restart=false
+  local agent_mode=false agent_url=${CRAFTPANEL_AGENT_URL:-} agent_token=${CRAFTPANEL_AGENT_TOKEN:-} agent_pin=${CRAFTPANEL_AGENT_PIN:-}
+  [[ -n ${CRAFTPANEL_AGENT:-} && ${CRAFTPANEL_AGENT} != 0 && ${CRAFTPANEL_AGENT} != false ]] && agent_mode=true
   while (($#)); do
     case $1 in
       --version) version=${2:?--version needs a value}; shift 2 ;;
@@ -86,8 +96,12 @@ main() {
       --from-dashboard) from_dashboard=true; shift ;;
       --checkout) checkout=${2:?--checkout needs the source directory}; shift 2 ;;
       --allow-runtime-restart) allow_runtime_restart=true; shift ;;
-      -h | --help) sed -n '2,23p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"; exit 0 ;;
-      *) die "Unknown option: $1" "Options: --version X.Y.Z, --archive FILE, --port N, --uninstall" ;;
+      --agent) agent_mode=true; shift ;;
+      --url) agent_url=${2:?--url needs the dashboard address}; shift 2 ;;
+      --token) agent_token=${2:?--token needs the pairing token}; shift 2 ;;
+      --pin) agent_pin=${2:?--pin needs a SHA-256 fingerprint}; shift 2 ;;
+      -h | --help) sed -n '2,31p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"; exit 0 ;;
+      *) die "Unknown option: $1" "Options: --version X.Y.Z, --archive FILE, --port N, --agent --url URL --token TOKEN, --uninstall" ;;
     esac
   done
   version=${version#v}
@@ -103,6 +117,18 @@ main() {
   if $uninstall; then
     do_uninstall
     return
+  fi
+
+  # An agent machine stays one when it is updated without options.
+  [[ -f $AGENT_UNIT && ! -f $UNIT_FILE ]] && agent_mode=true
+  if $agent_mode; then
+    $from_dashboard && die "An agent machine is updated from its own shell: sudo $INSTALL_DIR/update.sh"
+    [[ -f $UNIT_FILE ]] && die "This machine already runs the CraftPanel dashboard." "A dashboard machine can't also be a remote host. Use another machine, or remove this installation first (--uninstall)."
+    if [[ -n $agent_token ]]; then
+      [[ $agent_url =~ ^https?://[^[:space:]]+$ ]] || die "--url must be the dashboard's address, e.g. https://panel.example.com"
+    elif [[ ! -f $DATA_DIR/agent/identity.json ]]; then
+      die "This machine is not paired with a dashboard yet." "In the dashboard open Settings → Hosts → Add host, then run the installer again with --agent --url <address> --token <token>."
+    fi
   fi
 
   if $from_dashboard; then
@@ -181,7 +207,9 @@ main() {
   local snapshot_cli="$src/apps/api/dist/recovery.js"
   [[ -f $snapshot_cli ]] && [[ $("$node" "$snapshot_cli" --protocol) == craftpanel-recovery-v1 ]] ||
     die "This release does not support the required database recovery protocol." "Use a compatible release. The running service has not been stopped."
-  for f in README.md LICENSE CHANGELOG.md release.json deploy/install.sh deploy/craftpanel.service deploy/craftpanel-runtime.service apps/api/dist/runtime.js; do
+  local required=(README.md LICENSE CHANGELOG.md release.json deploy/install.sh deploy/craftpanel.service deploy/craftpanel-runtime.service apps/api/dist/runtime.js)
+  $agent_mode && required+=(deploy/craftpanel-agent.service apps/api/dist/agent.js)
+  for f in "${required[@]}"; do
     [[ -f $src/$f && ! -L $src/$f ]] || die "The release is missing a regular file: $f"
   done
   [[ $("$node" "$src/apps/api/dist/runtime.js" --protocol) == craftpanel-runtime-v1 ]] || die "Unsupported runtime protocol; nothing was stopped."
@@ -337,11 +365,33 @@ NODE
   fi
   chown -R root:root "$INSTALL_DIR"
 
-  sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel.service" >"$UNIT_FILE"
+  $agent_mode || sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel.service" >"$UNIT_FILE"
   sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel-runtime.service" >"$RUNTIME_UNIT"
+  $agent_mode && sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel-agent.service" >"$AGENT_UNIT"
   systemctl daemon-reload
   systemctl enable --quiet craftpanel-runtime
   if $runtime_changed || ! $runtime_was_active; then systemctl start craftpanel-runtime; fi
+
+  if $agent_mode; then
+    step "Connecting to the dashboard…"
+    if [[ -n $agent_token ]]; then
+      local -a pair=("$node" "$INSTALL_DIR/apps/api/dist/agent.js" pair --url "$agent_url" --token "$agent_token")
+      [[ -n $agent_pin ]] && pair+=(--pin "$agent_pin")
+      # The runtime needs a moment to accept connections; the agent reports its build when it pairs.
+      sleep 2
+      runuser -u "$SERVICE_USER" -- env CRAFTPANEL_DATA_DIR="$effective_data" "${pair[@]}" ||
+        die "Pairing with the dashboard failed." "The token is single-use and valid for 15 minutes: create a new one in the dashboard (Settings → Hosts → Re-pair) and run the installer again. Is the dashboard address reachable from this machine?"
+    fi
+    systemctl enable --quiet craftpanel-agent
+    systemctl restart craftpanel-agent
+    wait_agent_connected
+    trap - ERR
+    touch "$state_dir/committed"
+    prune_recovery_points
+    print_agent_summary "$version" "$previous" "$effective_data"
+    return
+  fi
+
   systemctl enable --quiet craftpanel
   systemctl restart craftpanel
 
@@ -353,6 +403,38 @@ NODE
   prune_recovery_points
 
   print_summary "$version" "$previous"
+}
+
+# The agent logs "Connected to panel" once the dashboard accepted it. A slow or offline dashboard is not
+# an installation failure: the agent keeps retrying, so this only reports what it saw.
+wait_agent_connected() {
+  local deadline=$((SECONDS + 30)) since
+  since=$(date '+%Y-%m-%d %H:%M:%S')
+  while ((SECONDS < deadline)); do
+    systemctl is-failed --quiet craftpanel-agent && die "The CraftPanel agent stopped right after starting." "See: sudo journalctl -u craftpanel-agent -n 50"
+    if journalctl -u craftpanel-agent --since "$since" --no-pager 2>/dev/null | grep -q 'Connected to panel'; then
+      AGENT_CONNECTED=true
+      return 0
+    fi
+    sleep 1
+  done
+  AGENT_CONNECTED=false
+  warn "The agent has not reached the dashboard yet; it keeps trying. Check: sudo journalctl -u craftpanel-agent -f"
+}
+
+print_agent_summary() {
+  local version=$1 previous=$2 data=$3
+  echo
+  if [[ -n $previous && $previous != "$version" ]]; then
+    echo "${G}✔${N} ${B}CraftPanel agent updated: v$previous → v$version${N}"
+  else
+    echo "${G}✔${N} ${B}CraftPanel agent v$version is installed${N}"
+  fi
+  ${AGENT_CONNECTED:-false} && info "Connected to the dashboard. This machine now appears under Settings → Hosts."
+  echo
+  info "${D}Update:   sudo $INSTALL_DIR/update.sh${N}"
+  info "${D}Logs:     sudo journalctl -u craftpanel-agent -f${N}"
+  info "${D}Servers and files of this host: $data${N}"
 }
 
 # Every Minecraft server runs under its own account and group. The runtime service is a
@@ -631,11 +713,15 @@ do_uninstall() {
     systemctl disable craftpanel 2>/dev/null || true
   fi
   systemctl disable --now craftpanel-update.path 2>/dev/null || true
+  if [[ -f $AGENT_UNIT ]]; then
+    stop_confirmed craftpanel-agent || die "The agent is still running; uninstall was refused."
+    systemctl disable craftpanel-agent 2>/dev/null || true
+  fi
   if [[ -f $RUNTIME_UNIT ]]; then
     stop_confirmed craftpanel-runtime || die "The runtime is still running; uninstall was refused."
     systemctl disable craftpanel-runtime 2>/dev/null || true
   fi
-  rm -f "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT"
+  rm -f "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT" "$AGENT_UNIT"
   systemctl daemon-reload
   rm -rf "$INSTALL_DIR"
   echo "${G}✔${N} CraftPanel was removed. Your data was kept:"

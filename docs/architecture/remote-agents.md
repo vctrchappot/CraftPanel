@@ -2,7 +2,7 @@
 
 Design specification for managing Minecraft servers across multiple machines from one CraftPanel dashboard.
 
-**Status:** Phases A–E core implemented (schema, `HostClient`, protocol, Ed25519 pairing, `HostHub`, `RemoteRuntimeAgent`, standalone `apps/api/dist/agent.js`, signed HTTP transfers, remote backups/installs, job tracking, **Settings → Hosts** UI, Overview host picker, and `deploy/craftpanel-agent.service`). Remaining follow-ups: installer `--agent`/`-Agent` flags, New server wizard host picker, user docs on `apps/site`, Chromium UI audit, and real cross-OS multi-host verification. See [ROADMAP.md](../ROADMAP.md) and [runtime.md](runtime.md).
+**Status:** Phases A–E implemented for Linux hosts (schema, `HostClient`, protocol, Ed25519 pairing, `HostHub`, `RemoteRuntimeAgent`, standalone `apps/api/dist/agent.js`, signed HTTP transfers, remote backups/installs, job tracking, **Settings → Hosts** UI, host picker and Host columns, `install.sh --agent`, user docs). Server lifecycle, console, files, `server.properties`, icon, backups, schedules and rules are routed to the server's host ([Routing](#routing-a-server-to-its-host)); the rest of the server pages still need local files and answer `501 remote_unsupported`. Open: `install.ps1 -Agent` (Windows), a Chromium UI audit, remote players/worlds/plugins/maps/proxy, and a Windows or macOS agent in a real test. See [ROADMAP.md](../ROADMAP.md) and [runtime.md](runtime.md).
 
 ## Goals and constraints
 
@@ -122,6 +122,17 @@ Large binary payloads must not flow through JSON WebSocket frames or be buffered
 - Each transfer carries a random capability token, exact direction (`upload` | `download`), `hostId`, `maxBytes`, optional expected `sha256`, and a short TTL (e.g. 5 minutes).
 - Control WS stays fast for console lines, commands, and heartbeats even during multi-GB transfers.
 
+## Routing a server to its host
+
+`servers.host_id` decides where everything about a server happens:
+
+- **Runtime.** `ServerService.agent` is a `RoutingRuntimeAgent` (`apps/api/src/services/routing-agent.ts`): every call is routed by server id to the local agent or the connected host's `RemoteRuntimeAgent`, events of all hosts arrive merged, and watches are replayed when a host reconnects. Reads of a disconnected host never throw (status `unknown`, not running); mutations answer `503 host_disconnected`, and `ServerService.requireHost` checks that first.
+- **Files.** `ServerService.files(row)` is the file store of a server: the local `ServerSandbox`, or a `RemoteFileStore` (`file-store.ts`) that runs `fs.*` RPCs in the agent's own sandbox by server id and moves file bodies through single-use signed transfers (staging file on the dashboard, SHA-256 checked). `ServerService.sandbox(row)` stays local-only and throws `501 remote_unsupported` for a remote server, so a code path that was never made host-aware fails loudly instead of using a path that exists only on the other machine.
+- **Install, start, delete.** Java and the server software are installed by the agent (`install.ensureJava`, `install.server`, progress as `job.progress` into the same task); the start checks (port, memory, disk, jar) run against the host's hardware; the server directory is removed by `fs.destroy` (only with CraftPanel's marker).
+- **Backups.** A backup of a remote server is created, verified, restored and deleted on its host; the database row's `storage_key` is `remote:<hostId>:<serverId>/<file>`, which also names where the file is when the server is gone. Downloads pull the archive through a transfer; application backups skip them.
+- **Allow-list.** `routes/remote-guard.ts` lists the `/api/servers/:id/…` routes that work for a remote server (lifecycle, console, properties, files, icon, backups, rules) and answers `501 remote_unsupported` for the others; the dashboard hides the matching tabs.
+- **Ports and hardware are per host:** the port uniqueness check, free-port probe, memory and disk limits use the server's host.
+
 ## Database schema changes
 
 ### New table: `hosts`
@@ -196,11 +207,12 @@ Each phase ships independently, keeps CI green, and preserves single-host instal
    - Added `install.*` (`javaDetect`, `javaInstall`, `server`), `backup.*` (`create` with `save-off`/`save-all flush`/`save-on`, `list`, `verify`, `restore`, `delete`), and `transfer.*` (`uploadToPanel`, `downloadFromPanel`) RPCs on `RemoteAgentDaemon` and typed helpers on `RemoteHostClient`.
    - Verified: `apps/api/test/remote-agent-transfers.test.ts` (transfer security, real zip backup/verify/stream/restore/delete, `job.progress` DB persistence, remote job surviving local `JobService.recover()`). Real remote Paper install/modpack/plugin flow remains to be exercised in Phase E.
 
-5. **Phase E — Dashboard UI, installers, and multi-host verification** 🟡 core done (2026-12-21)
+5. **Phase E — Dashboard UI, installers, and multi-host verification** ✅ Linux done (2026-12-21), Windows installer and some pages open
    - Added owner-only **Settings → Hosts** ([hosts-settings.tsx](../../apps/web/src/components/hosts-settings.tsx)): host list with status/hardware/key-fingerprint badges, one-time pairing wizard with copyable CLI command, rename, re-pair, revoke, and remove.
    - Added Overview **Host history** host selector ([host-monitoring.tsx](../../apps/web/src/components/host-monitoring.tsx)), hidden when only `"local"` exists so single-host UX stays clean.
    - Added `deploy/craftpanel-agent.service` systemd unit template.
-   - Remaining: `deploy/install.sh --agent` / `deploy/install.ps1 -Agent` installer flags, New server wizard host picker (and wiring `servers.ts` create/install/backup/file routes to `RemoteHostClient` end-to-end), Chromium UI check, user docs under `apps/site/src/content/docs/`, and real cross-OS multi-host test (e.g., Windows dashboard + WSL 2 Ubuntu agent with Paper + mineflayer).
+   - Then: server lifecycle, files, properties, icon, backups, schedules and rules wired to the host ([Routing](#routing-a-server-to-its-host)); New server wizard host picker and Host columns; `install.sh --agent`; user docs ([Multiple hosts](../../apps/site/src/content/docs/docs/administration/multiple-hosts.mdx)); `scripts/real-tests/remote-host.mjs` (real Paper on an agent installed as systemd services) and `agent-pin.mjs` (live self-signed TLS pin).
+   - Open: `install.ps1 -Agent`, Chromium UI audit, players/worlds/plugins/mods/maps/Velocity/modpacks/software switch/info command on remote hosts (each needs the file or process work moved behind `HostClient`), sleeping servers on a remote host, a Windows or macOS agent in a real test.
 
 ## Confirmed design decisions
 

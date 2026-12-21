@@ -235,7 +235,7 @@ function pack() {
   // The source map (~8 MB) only helps when debugging a local build; names in stack traces survive minification.
   fs.cpSync(dist, path.join(stage, "apps/api/dist"), { recursive: true, filter: (src) => !src.endsWith(".js.map") });
   fs.mkdirSync(path.join(stage, "deploy"));
-  for (const file of ["craftpanel.service", "craftpanel-runtime.service", "install.sh", "install.ps1"]) fs.copyFileSync(path.join(root, "deploy", file), path.join(stage, "deploy", file));
+  for (const file of ["craftpanel.service", "craftpanel-runtime.service", "craftpanel-agent.service", "install.sh", "install.ps1"]) fs.copyFileSync(path.join(root, "deploy", file), path.join(stage, "deploy", file));
   fs.chmodSync(path.join(stage, "deploy/install.sh"), 0o755);
   for (const file of ["README.md", "LICENSE", "CHANGELOG.md"]) fs.copyFileSync(path.join(root, file), path.join(stage, file));
   let commit = null;

@@ -52,6 +52,7 @@ export default defineConfig({
           items: [
             { slug: "docs/administration/users-and-roles" },
             { slug: "docs/administration/remote-access" },
+            { slug: "docs/administration/multiple-hosts" },
             { slug: "docs/administration/configuration" },
             { slug: "docs/administration/maintenance" },
           ],

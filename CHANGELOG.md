@@ -6,6 +6,9 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Added
+- Multiple hosts: one dashboard can now manage Minecraft servers on other machines. **Settings → Hosts** (owners) adds a remote host with a single-use pairing token; on the other machine `install.sh --agent --url <dashboard> --token <token>` (Linux; `node apps/api/dist/agent.js pair` / `run` elsewhere) installs the runtime and a small agent that connects **out** to the dashboard over HTTPS (so no open port or port forward is needed, and a self-signed dashboard certificate can be pinned with `--pin`). The agent proves its identity with an Ed25519 key on every connection. **Create a server** then asks where the server should run, sized for that machine; ports are per host, and the server list and Overview show a Host column once there is more than one host. On a remote host the installation (Java and the server software are downloaded there), start/stop/restart/kill, the console, `server.properties`, the file manager, the server icon, backups (kept on that host: create, verify, restore, download, delete), tasks, schedules and rules work; players, worlds, plugins and mods, maps, Velocity proxies, modpacks, switching the software and the Network/Performance pages still need a server on the dashboard machine and are hidden for remote servers (their API answers `501 remote_unsupported`). If a host goes offline its servers show as unknown and actions answer `503 host_disconnected`: nothing is queued, and the servers keep running under that host's runtime. API: `GET`/`POST`/`PATCH`/`DELETE /api/hosts`, `GET /api/hosts/available`, `POST /api/hosts/:id/pairing-token` and `/revoke`, `GET /api/system/metrics?hostId=`, `hostId` in `POST /api/servers`, `hostId` and `hostName` on every server. Single-host installs see no change.
+
 ## 1.3.0 – 2026-11-28
 
 ### Added
