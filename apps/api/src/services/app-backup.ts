@@ -201,6 +201,8 @@ export class AppBackupService {
         if (history.length > 10000) throw new Error("The backup history exceeds 10,000 files");
         if (history.length) await fsp.mkdir(path.join(staging, "history"));
         for (const row of history) {
+          // Backups kept on a remote host stay there: an application backup covers the dashboard machine.
+          if (this.backups.remoteLocation(row)) continue;
           if (row.storage !== "local" || !/^[A-Za-z0-9_-]{1,64}$/.test(row.id)) throw new Error("Unsupported server backup history entry");
           this.say("Copying earlier server backups");
           const source = await this.backups.filePath(await this.backups.get(row.id));
@@ -231,7 +233,7 @@ export class AppBackupService {
       let done = 0;
       for (const row of rows) {
         let archive: string | null = null;
-        if (includeServers && row.installState === "installed") {
+        if (includeServers && row.installState === "installed" && !this.servers.isRemote(row)) {
           this.say(`Backing up ${row.name}`, Math.round((done / rows.length) * 90));
           const info = await this.backups.create(row.id, "application", actor, "Part of an application backup");
           temporary.push(info.id);

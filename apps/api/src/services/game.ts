@@ -77,7 +77,7 @@ export class GameService {
 
   async readProperties(row: ServerRow) {
     this.requireGameServer(row);
-    const text = (await this.servers.sandbox(row).readTextIfExists("server.properties")) ?? "";
+    const text = (await this.servers.files(row).readTextIfExists("server.properties")) ?? "";
     const doc = PropertiesDocument.parse(text);
     return { raw: text, values: doc.toObject(), catalog: SETTINGS };
   }
@@ -93,7 +93,7 @@ export class GameService {
       }
     }
     if (Object.keys(errors).length) throw Object.assign(badRequest("Some settings are invalid"), { details: errors });
-    const sb = this.servers.sandbox(row);
+    const sb = this.servers.files(row);
     const doc = PropertiesDocument.parse((await sb.readTextIfExists("server.properties")) ?? "");
     for (const [k, v] of Object.entries(values)) doc.set(k, v, { multiline: SETTINGS_BY_KEY.get(k)?.multiline });
     if (values.hardcore === "true") doc.set("difficulty", "hard");
@@ -116,7 +116,7 @@ export class GameService {
       if (e) errors.push(`${k}: ${e}`);
     }
     if (errors.length) throw badRequest(`Invalid values — ${errors.slice(0, 5).join("; ")}`);
-    await this.servers.sandbox(row).writeText("server.properties", doc.serialize());
+    await this.servers.files(row).writeText("server.properties", doc.serialize());
     await this.servers.syncManagedProperties(row);
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
     await this.activity.audit(actor, "server.properties_replace", row.id);

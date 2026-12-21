@@ -6,6 +6,35 @@ export type { ServerSoftware };
 
 export type Edition = "java";
 
+export const LOCAL_HOST_ID = "local";
+export type HostKind = "local" | "remote";
+export type HostStatus = "pending" | "online" | "offline" | "revoked";
+
+export interface HostSummary {
+  id: string;
+  name: string;
+  kind: HostKind;
+  status: HostStatus;
+  keyFingerprint: string | null;
+  agentVersion: string | null;
+  runtimeProtocol: number | null;
+  runtimeBuild: string | null;
+  hostInfo: {
+    arch: string;
+    cpus: number;
+    cpuModel: string | null;
+    memoryBytes: number;
+    physicalMemoryBytes: number;
+    memoryLimited: boolean;
+    board: string | null;
+  } | null;
+  lastSeenAt: number | null;
+  lastError: string | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 /** A server behind a Velocity proxy. `name` is how the proxy (and `/server <name>`) calls it. */
 export interface ProxyBackend {
   serverId: string;
@@ -81,6 +110,17 @@ export interface ServerSummary {
   restartRequired: boolean;
   /** Changes whenever the server's icon (`server-icon.png`) does; null when it has none. Append it to the icon URL. */
   iconVersion: number | null;
+  /** The host the server runs on ("local" for the machine running the dashboard). */
+  hostId: string;
+  hostName: string | null;
+}
+
+/** A host that can take a new server: the dashboard machine or a connected remote host. */
+export interface HostChoice {
+  id: string;
+  name: string;
+  kind: HostKind;
+  hostInfo: HostSummary["hostInfo"];
 }
 
 export interface ServerDetail extends ServerSummary {
@@ -201,6 +241,8 @@ export interface ServerOverviewMetrics {
   tps: number | null;
   mspt: number | null;
   iconVersion: number | null;
+  hostId: string;
+  hostName: string | null;
 }
 
 export interface SystemMetricsResponse {

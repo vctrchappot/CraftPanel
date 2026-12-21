@@ -8,6 +8,7 @@ import { DDNS_PROVIDERS, fetchPublicIp } from "@craftpanel/network";
 import type { z } from "zod";
 import type { ActivityService, Actor } from "./activity";
 import type { BackupService } from "./backups";
+import { remoteUnsupported } from "./file-store";
 import type { ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { AppBackupService } from "./app-backup";
@@ -244,6 +245,7 @@ export class ScheduleService {
       }
       case "cleanup-logs": {
         const server = await this.servers.row(sid);
+        if (this.servers.isRemote(server)) throw remoteUnsupported("Cleaning up old logs");
         const dir = path.join(server.directory, "logs");
         const cutoff = Date.now() - (payload.olderThanDays ?? 14) * 86400_000;
         let removed = 0;

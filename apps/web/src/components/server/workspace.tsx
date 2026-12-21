@@ -56,6 +56,8 @@ const TABS = [
 ] as const;
 /** Tabs that only make sense for one kind of server: a proxy has no players or worlds, only proxies have backends. */
 const visible = (t: string, proxy: boolean) => (proxy ? t !== "players" && t !== "worlds" && t !== "map" : t !== "proxy");
+/** Servers on a remote host: these sections still need the server's files on the dashboard's own disk. */
+const REMOTE_HIDDEN = new Set(["players", "worlds", "map", "plugins", "performance", "network", "proxy"]);
 export type TabId = (typeof TABS)[number][0];
 
 export type Stream = ReturnType<typeof useServerStream>;
@@ -87,7 +89,7 @@ function ReadyWorkspace({ server: s, tab, stream }: { server: ServerDetail; tab:
         {/* The baseline is an inset shadow, not a border: tabs overlapping a border would overflow
             vertically, and overflow-x-auto makes that overflow scrollable. */}
         <nav className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto overflow-y-hidden px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Server sections">
-          {TABS.filter(([t]) => visible(t, SOFTWARE_INFO[s.software].proxy) && (t !== "map" || map.data?.pageReady)).map(([t, label]) => (
+          {TABS.filter(([t]) => visible(t, SOFTWARE_INFO[s.software].proxy) && !(s.hostId !== "local" && REMOTE_HIDDEN.has(t)) && (t !== "map" || map.data?.pageReady)).map(([t, label]) => (
             <Link
               key={t}
               href={`/server/?id=${id}${t === "overview" ? "" : `&tab=${t}`}`}
@@ -143,6 +145,7 @@ function Header({ server: s }: { server: ServerDetail }) {
           <p className="text-[13px] text-muted-foreground">
             {softwareLabel(s.software)} {s.mcVersion}
             {s.build ? ` · ${(SOFTWARE_INFO[s.software].buildLabel ?? "build").toLowerCase()} ${s.build}` : ""} · Java {s.javaMajor} · {(s.memoryMb / 1024).toFixed(1)} GB · port {s.port}
+            {s.hostId !== "local" && ` · on ${s.hostName ?? s.hostId}`}
           </p>
           {s.description && <p className="line-clamp-2 max-w-2xl whitespace-pre-line text-[13px] text-muted-foreground">{s.description}</p>}
         </div>

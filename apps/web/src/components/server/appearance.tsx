@@ -31,7 +31,8 @@ export function AppearanceTab({ server: s }: { server: ServerDetail }) {
   const rotationQuery = useQuery({
     queryKey: ["motd-rotation", s.id],
     queryFn: () => api.get<MotdRotationState>(`/api/servers/${s.id}/motd-rotation`),
-    enabled: game,
+    // Rotating messages need a plugin written next to the server; remote servers don't get one yet.
+    enabled: game && s.hostId === "local",
   });
   const [iconDraft, setIconDraft] = React.useState<string | null>(null);
   const [rotationDraft, setRotationDraft] = React.useState<MotdRotation | null>(null);

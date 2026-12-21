@@ -1,0 +1,33 @@
+# Outbound remote agent connecting a worker machine to a CraftPanel dashboard.
+# Never owns Minecraft processes directly — talks to craftpanel-runtime.service over local IPC.
+[Unit]
+Description=CraftPanel remote host agent
+After=network-online.target craftpanel-runtime.service
+Wants=network-online.target craftpanel-runtime.service
+
+[Service]
+Type=simple
+User=craftpanel
+Group=craftpanel
+WorkingDirectory=/opt/craftpanel
+ExecStart=/usr/bin/node apps/api/dist/agent.js run
+Environment=NODE_ENV=production
+Environment=CRAFTPANEL_DATA_DIR=/var/lib/craftpanel
+EnvironmentFile=-/etc/craftpanel/craftpanel.env
+KillSignal=SIGTERM
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/craftpanel
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

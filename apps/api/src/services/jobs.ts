@@ -24,6 +24,7 @@ export interface JobHandle {
 export interface JobSpec {
   kind: JobKind;
   serverId: string | null;
+  hostId?: string | null;
   title: string;
   actor: Actor;
   /** The interrupted job this run continues (given to `JobRecovery.resume`), instead of a new one. */
@@ -87,8 +88,8 @@ export class JobService {
     const info: JobInfo = resumed
       ? { ...resumed, title: spec.title, state: "running", stage: "Resuming after a restart", percent: null, error: null, hint: null, attempt: resumed.attempt + 1, updatedAt: now, finishedAt: null }
       : { id: crypto.randomUUID(), kind: spec.kind, serverId: spec.serverId, title: spec.title, actor: spec.actor.username, state: "running", stage: null, percent: null, error: null, hint: null, attempt: 1, startedAt: now, updatedAt: now, finishedAt: null };
-    if (resumed) await this.db.update(jobs).set(this.columns(info)).where(eq(jobs.id, info.id));
-    else await this.db.insert(jobs).values(this.columns(info));
+    if (resumed) await this.db.update(jobs).set(this.columns(info, spec.hostId)).where(eq(jobs.id, info.id));
+    else await this.db.insert(jobs).values(this.columns(info, spec.hostId));
     const entry = { info, sentAt: now, savedAt: now, pending: null as NodeJS.Timeout | null };
     this.live.set(info.id, entry);
     this.send(info);
@@ -136,8 +137,52 @@ export class JobService {
     this.send(info);
   }
 
-  private columns(i: JobInfo) {
-    return { id: i.id, kind: i.kind, serverId: i.serverId, title: i.title, actor: i.actor, state: i.state, stage: i.stage, percent: i.percent, error: i.error, hint: i.hint, attempt: i.attempt, startedAt: i.startedAt, updatedAt: i.updatedAt, finishedAt: i.finishedAt };
+  private columns(i: JobInfo, hostId?: string | null) {
+    return { id: i.id, ...(hostId !== undefined ? { hostId } : {}), kind: i.kind, serverId: i.serverId, title: i.title, actor: i.actor, state: i.state, stage: i.stage, percent: i.percent, error: i.error, hint: i.hint, attempt: i.attempt, startedAt: i.startedAt, updatedAt: i.updatedAt, finishedAt: i.finishedAt };
+  }
+
+  /** Persists and broadcasts job progress reported by a remote host agent. */
+  async recordRemoteProgress(hostId: string, msg: {
+    jobId: string;
+    kind: string;
+    serverId: string | null;
+    title: string;
+    actor: string | null;
+    state: JobInfo["state"];
+    stage: string | null;
+    percent: number | null;
+    error: string | null;
+    hint: string | null;
+    startedAt: number;
+    updatedAt: number;
+    finishedAt: number | null;
+  }): Promise<void> {
+    const info: JobInfo = {
+      id: msg.jobId,
+      kind: msg.kind as JobKind,
+      serverId: msg.serverId,
+      title: msg.title,
+      actor: msg.actor,
+      state: msg.state,
+      stage: msg.stage,
+      percent: msg.percent === null ? null : Math.max(0, Math.min(100, Math.round(msg.percent))),
+      error: msg.error,
+      hint: msg.hint,
+      attempt: 1,
+      startedAt: msg.startedAt,
+      updatedAt: msg.updatedAt,
+      finishedAt: msg.finishedAt,
+    };
+    await this.db
+      .insert(jobs)
+      .values(this.columns(info, hostId))
+      .onConflictDoUpdate({ target: jobs.id, set: this.columns(info, hostId) });
+    if (info.state === "running") {
+      this.live.set(info.id, { info, sentAt: this.now(), savedAt: this.now(), pending: null });
+    } else {
+      this.live.delete(info.id);
+    }
+    this.send(info);
   }
 
   /** Server jobs go to everyone who sees the server; application jobs only to owners. */
@@ -152,7 +197,8 @@ export class JobService {
    * when its kind allows it (once), otherwise marked interrupted.
    */
   async recover() {
-    const stale = (await this.db.select().from(jobs).where(eq(jobs.state, "running"))).filter((r) => !this.live.has(r.id));
+    const stale = (await this.db.select().from(jobs).where(eq(jobs.state, "running")))
+      .filter((r) => !this.live.has(r.id) && (!r.hostId || r.hostId === "local"));
     for (const row of stale) {
       const job = toJobInfo(row);
       const recovery = this.recoveries.get(job.kind);

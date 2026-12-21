@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { appSettingsSchema, backupCreateSchema, badRequest, canAccess, METRIC_RANGES, notFound, CRAFTPANEL_VERSION, scheduleSchema, SOFTWARE_INFO, type ConnectAddress, type MetricRange, type ScheduleInfo, type ServerOverviewMetrics, type SystemMetricsResponse } from "@craftpanel/shared";
+import { appSettingsSchema, backupCreateSchema, badRequest, canAccess, LOCAL_HOST_ID, METRIC_RANGES, notFound, CRAFTPANEL_VERSION, scheduleSchema, SOFTWARE_INFO, type ConnectAddress, type MetricRange, type ScheduleInfo, type ServerOverviewMetrics, type SystemMetricsResponse } from "@craftpanel/shared";
 import { nextRuns, validateCron } from "@craftpanel/scheduler";
 import { getProvider, log4shellMitigation, PROVIDERS } from "@craftpanel/minecraft-providers";
 import { SETTING_GROUPS, SETTINGS } from "@craftpanel/config";
@@ -50,10 +50,12 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     const row = await ctx.backups.get(req.params.id);
     requirePermission(req, "backup.restore", row.serverId);
     if (row.status !== "completed") throw badRequest("Backup is not complete");
-    const file = await ctx.backups.filePath(row);
+    const { file, cleanup } = await ctx.backups.openForDownload(row);
     const st = await fsp.stat(file);
     await ctx.activity.audit(actorOf(req), "backup.download", row.id);
-    return reply.header("Content-Type", "application/zip").header("Content-Length", st.size).header("Content-Disposition", `attachment; filename="${row.filename}"`).send(fs.createReadStream(file));
+    const stream = fs.createReadStream(file);
+    stream.on("close", () => void cleanup());
+    return reply.header("Content-Type", "application/zip").header("Content-Length", st.size).header("Content-Disposition", `attachment; filename="${row.filename}"`).send(stream);
   });
 
   // ---- schedules ------------------------------------------------------------------
@@ -141,7 +143,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post("/api/system/stop-all", async (req) => {
     requirePermission(req, "app.configure");
-    const results = await ctx.agent.stopAll();
+    const results = await ctx.servers.agent.stopAll();
     await ctx.activity.audit(actorOf(req), "runtime.stop_all", null, { results });
     await ctx.activity.event(null, "runtime.stop_all", "Maintenance: graceful stop requested for all servers", { actor: actorOf(req) });
     return { results };
@@ -151,7 +153,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     const me = requireUser(req);
     const disk = await freeDiskSpace(ctx.config.layout.root);
     const rows = (await ctx.servers.rows()).filter((r) => canSee(me, r.id));
-    const running = rows.filter((r) => ctx.agent.isRunning(r.id));
+    const running = rows.filter((r) => ctx.servers.agent.isRunning(r.id));
     const addresses = lanAddresses();
     const host = detectHost();
     return {
@@ -189,15 +191,16 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     };
   });
 
-  app.get<{ Querystring: { range?: string } }>("/api/system/metrics", async (req): Promise<SystemMetricsResponse> => {
+  app.get<{ Querystring: { range?: string; hostId?: string } }>("/api/system/metrics", async (req): Promise<SystemMetricsResponse> => {
     const me = requireUser(req);
     const raw = req.query.range ?? "1h";
     if (!(METRIC_RANGES as readonly string[]).includes(raw)) throw badRequest(`Unknown range: ${raw}`, `Use one of: ${METRIC_RANGES.join(", ")}.`);
-    const host = await ctx.monitoring.hostHistory(raw as MetricRange);
+    const hostId = req.query.hostId || LOCAL_HOST_ID;
+    const host = await ctx.monitoring.hostHistory(raw as MetricRange, hostId);
     const rows = (await ctx.servers.rows()).filter((r) => canSee(me, r.id));
     const servers: ServerOverviewMetrics[] = rows.map((r) => {
       const summary = ctx.servers.summary(r);
-      const live = summary.status === "running" && ctx.agent.connected ? ctx.agent.latestMetrics(r.id) : null;
+      const live = summary.status === "running" ? ctx.servers.agent.latestMetrics(r.id) : null;
       return {
         id: summary.id,
         name: summary.name,
@@ -212,6 +215,8 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
         tps: live?.tps ?? null,
         mspt: live?.mspt ?? null,
         iconVersion: summary.iconVersion,
+        hostId: summary.hostId,
+        hostName: summary.hostName,
       };
     });
     return { host, servers };

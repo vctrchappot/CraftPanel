@@ -23,11 +23,17 @@ import type { NotificationService } from "./services/notifications";
 import type { MapService } from "./services/map";
 import type { AssistantService } from "./services/assistant/service";
 import type { SetupRestoreService } from "./services/setup-restore";
+import type { HostRegistry } from "./services/hosts";
+import type { HostHub } from "./services/host-hub";
+import type { AgentTransferService } from "./services/agent-transfers";
 
 export interface AppContext {
   config: AppConfig;
   database: DatabaseHandle;
   agent: RuntimeAgent;
+  hosts: HostRegistry;
+  hostHub: HostHub;
+  transfers: AgentTransferService;
   hub: Hub;
   sessions: SessionStore;
   activity: ActivityService;

@@ -15,6 +15,7 @@ export function ServersView() {
   const servers = useServersActiveFirst();
   const router = useRouter();
   const canCreate = useCan("server.create");
+  const multiHost = new Set(servers.data?.map((s) => s.hostId)).size > 1;
   return (
     <div className="space-y-6">
       <PageHeader
@@ -54,6 +55,7 @@ export function ServersView() {
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Name</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
+                {multiHost && <th className="px-4 py-2.5 font-medium">Host</th>}
                 <th className="px-4 py-2.5 font-medium">Software</th>
                 <th className="px-4 py-2.5 font-medium">Players</th>
                 <th className="px-4 py-2.5 font-medium">Port</th>
@@ -82,6 +84,7 @@ export function ServersView() {
                   <td className="px-4 py-3">
                     <StatusBadge status={s.status} />
                   </td>
+                  {multiHost && <td className="px-4 py-3 text-muted-foreground">{s.hostName ?? s.hostId}</td>}
                   <td className="px-4 py-3 text-muted-foreground">
                     {softwareLabel(s.software)} {s.mcVersion}
                   </td>

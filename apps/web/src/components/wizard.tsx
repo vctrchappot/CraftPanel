@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Boxes, Check, Network, Hammer, ChevronLeft, ChevronRight, Coffee, Feather, Globe, Home, Info, Package, Puzzle, ShieldCheck, Zap } from "lucide-react";
 import { Badge, Button, Callout, ChoiceCard, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Switch, Textarea, cn } from "@craftpanel/ui";
-import { assessHost, buildFieldLabel, buildName, PERFORMANCE_PRESETS, PRESET_INFO, presetViewDistance, recommendPreset, SOFTWARE_INFO, softwareLabel, type CreateServerInput, type ServerSoftware } from "@craftpanel/shared";
+import { assessHost, buildFieldLabel, buildName, PERFORMANCE_PRESETS, PRESET_INFO, presetViewDistance, recommendPreset, SOFTWARE_INFO, softwareLabel, type ConnectAddress, type CreateServerInput, type HostChoice, type ServerSoftware } from "@craftpanel/shared";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useServers } from "@/lib/queries";
 import { formatBytes, formatDate } from "@/lib/format";
@@ -43,6 +43,19 @@ type Form = Required<Omit<CreateServerInput, "javaPath" | "directory" | "build" 
   mode: "survival" | "creative" | "adventure" | "hardcore";
 };
 
+/** The parts of a machine the wizard sizes a server against: the dashboard machine, or a remote host's hardware. */
+type HostView = {
+  arch: string;
+  cpus: number;
+  board?: string | null;
+  memory: { total: number; limited?: boolean };
+  disk: { free: number } | null;
+  servers: { running: number };
+  allocatedMemoryMb: number;
+  lan: string[];
+  lanAddresses?: ConnectAddress[];
+};
+
 export function CreateServerWizard() {
   const router = useRouter();
   const servers = useServers();
@@ -50,12 +63,6 @@ export function CreateServerWizard() {
   const [step, setStep] = React.useState(0);
   const [submitting, setSubmitting] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
-  const nextPort = React.useMemo(() => {
-    const used = new Set(servers.data?.map((s) => s.port) ?? []);
-    let p = 25565;
-    while (used.has(p)) p++;
-    return p;
-  }, [servers.data]);
 
   const [f, setF] = React.useState<Form>({
     name: "",
@@ -82,25 +89,56 @@ export function CreateServerWizard() {
     bindAddress: "",
     port: 25565,
     directory: "",
+    hostId: "local",
     acceptEula: false,
     autoStart: false,
   });
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
+
+  // Where the server will run: this machine, or a connected remote host (only offered when there is one).
+  const hostChoices = useQuery({ queryKey: ["hosts", "available"], queryFn: () => api.get<HostChoice[]>("/api/hosts/available"), staleTime: 15_000 });
+  const hostList = hostChoices.data ?? [];
+  const multiHost = hostList.length > 1;
+  const hostChoice = hostList.find((h) => h.id === f.hostId);
+  const remote = hostChoice?.kind === "remote";
+  const hostLabel = remote ? hostChoice.name : "This machine";
+  const sys: HostView | undefined = React.useMemo(() => {
+    if (!remote) return system.data;
+    const info = hostChoice?.hostInfo;
+    if (!info) return undefined;
+    const active = (servers.data ?? []).filter((s) => s.hostId === hostChoice.id && (s.status === "running" || s.status === "starting"));
+    return {
+      arch: info.arch,
+      cpus: info.cpus,
+      board: info.board,
+      memory: { total: info.memoryBytes, limited: info.memoryLimited },
+      disk: null,
+      servers: { running: active.length },
+      allocatedMemoryMb: active.reduce((n, s) => n + s.memoryMb, 0),
+      lan: [],
+    };
+  }, [remote, hostChoice, system.data, servers.data]);
+  const nextPort = React.useMemo(() => {
+    const used = new Set(servers.data?.filter((s) => s.hostId === f.hostId).map((s) => s.port) ?? []);
+    let p = 25565;
+    while (used.has(p)) p++;
+    return p;
+  }, [servers.data, f.hostId]);
   const [fromModpack, setFromModpack] = React.useState(false);
   const [pack, setPack] = React.useState<PreparedModpack | null>(null);
   const modpack = fromModpack ? pack : null;
   const proxy = !fromModpack && SOFTWARE_INFO[f.software].proxy;
   const steps = proxy ? PROXY_STEPS : STEPS;
   const buildLabel = SOFTWARE_INFO[f.software].buildLabel;
-  React.useEffect(() => setF((p) => (p.port === 25565 && nextPort !== 25565 ? { ...p, port: nextPort } : p)), [nextPort]);
-  const recommended = system.data ? recommendPreset({ arch: system.data.arch, cpus: system.data.cpus, memoryBytes: system.data.memory.total }) : null;
+  const portTouched = React.useRef(false);
+  React.useEffect(() => setF((p) => (portTouched.current ? p : p.port === nextPort ? p : { ...p, port: nextPort })), [nextPort]);
+  const recommended = sys ? recommendPreset({ arch: sys.arch, cpus: sys.cpus, memoryBytes: sys.memory.total }) : null;
   const presetTouched = React.useRef(false);
   React.useEffect(() => {
     if (recommended && !presetTouched.current) setF((p) => ({ ...p, performancePreset: recommended }));
   }, [recommended]);
 
   const memoryTouched = React.useRef(false);
-  const sys = system.data;
   // How the planned server sits on this machine; derived from the answers above, no extra questions.
   const fit = React.useMemo(
     () =>
@@ -137,7 +175,7 @@ export function CreateServerWizard() {
     staleTime: 300_000,
   });
 
-  const totalMb = system.data ? Math.floor(system.data.memory.total / 1024 / 1024) : 8192;
+  const totalMb = sys ? Math.floor(sys.memory.total / 1024 / 1024) : 8192;
   const maxMb = Math.max(1024, Math.floor((totalMb - 512) / 512) * 512);
 
   const choosePack = (p: PreparedModpack | null) => {
@@ -164,9 +202,9 @@ export function CreateServerWizard() {
       case "World":
         return /^[A-Za-z0-9 _.-]+$/.test(f.levelName) && !f.levelName.startsWith(".") ? null : "World name may contain letters, digits, spaces, '.', '_' and '-'";
       case "Resources":
-        return f.memoryMb > maxMb ? `This machine has ${formatBytes(totalMb * 1024 * 1024)} of RAM` : null;
+        return f.memoryMb > maxMb ? `${hostLabel} has ${formatBytes(totalMb * 1024 * 1024)} of RAM` : null;
       case "Network":
-        return f.port >= 1024 && f.port <= 65535 ? (servers.data?.some((s) => s.port === f.port) ? `Port ${f.port} is already used by another server` : null) : "Port must be between 1024 and 65535";
+        return f.port >= 1024 && f.port <= 65535 ? (servers.data?.some((s) => s.port === f.port && s.hostId === f.hostId) ? `Port ${f.port} is already used by another server` : null) : "Port must be between 1024 and 65535";
       case "Review":
         return f.acceptEula ? null : "You must accept the Minecraft EULA";
       default:
@@ -238,6 +276,32 @@ export function CreateServerWizard() {
 
             {steps[step] === "Basics" && (
               <div className="max-w-lg space-y-5">
+                {multiHost && (
+                  <Field label="Host" htmlFor="host" help="The machine that runs this server and keeps its files." error={fieldErrors.hostId}>
+                    <NativeSelect
+                      id="host"
+                      value={f.hostId}
+                      onChange={(e) => {
+                        const next = hostList.find((h) => h.id === e.target.value);
+                        portTouched.current = false;
+                        // Proxies and modpacks still need the files on the dashboard's own disk.
+                        if (next?.kind === "remote") {
+                          setFromModpack(false);
+                          if (SOFTWARE_INFO[f.software].proxy) set("software", "paper");
+                          set("directory", "");
+                        }
+                        set("hostId", e.target.value);
+                      }}
+                    >
+                      {hostList.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name}
+                          {h.kind === "local" ? " (this machine)" : ""}
+                        </option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                )}
                 <Field label="Server name" htmlFor="name" error={fieldErrors.name}>
                   <Input id="name" autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="Survival with friends" maxLength={48} />
                 </Field>
@@ -280,14 +344,17 @@ export function CreateServerWizard() {
                     ))}
                     <Choice
                       selected={proxy}
+                      disabled={remote}
                       title="Velocity proxy"
-                      badge="Network"
+                      badge={remote ? "This machine only" : "Network"}
                       description="Puts several of your servers behind one address; players switch with /server. Set up the servers behind it after creating it."
                       icon={<Network />}
                       onClick={() => (setFromModpack(false), set("software", "velocity"), set("build", ""))}
                     />
                     <Choice
                       selected={fromModpack}
+                      disabled={remote}
+                      badge={remote ? "This machine only" : undefined}
                       title="Modpack"
                       description="A ready-made Fabric or NeoForge modpack from Modrinth or your own .mrpack file. Version and loader come from the pack."
                       icon={<Boxes />}
@@ -442,8 +509,8 @@ export function CreateServerWizard() {
                   label="Memory"
                   htmlFor="mem"
                   aside={<span className="text-[13px] font-medium tabular-nums">{(f.memoryMb / 1024).toFixed(1)} GB</span>}
-                  help={system.data ? `This machine has ${formatBytes(system.data.memory.total)} RAM${system.data.memory.limited ? " available to CraftPanel (container limit)" : ""}. The operating system needs some of it.` : undefined}
-                  error={f.memoryMb > maxMb ? "More than this machine can provide" : null}
+                  help={sys ? `${hostLabel} has ${formatBytes(sys.memory.total)} RAM${sys.memory.limited ? " available to CraftPanel (container limit)" : ""}. The operating system needs some of it.` : undefined}
+                  error={f.memoryMb > maxMb ? `More than ${remote ? "the host" : "this machine"} can provide` : null}
                 >
                   <input
                     id="mem"
@@ -506,12 +573,12 @@ export function CreateServerWizard() {
                 </Field>
                 <div className="grid gap-5 sm:grid-cols-2">
                   <Field label="Port" htmlFor="port" help="TCP port players connect to." error={fieldErrors.port}>
-                    <Input id="port" type="number" min={1024} max={65535} value={f.port} onChange={(e) => set("port", Number(e.target.value))} />
+                    <Input id="port" type="number" min={1024} max={65535} value={f.port} onChange={(e) => (portTouched.current = true, set("port", Number(e.target.value)))} />
                   </Field>
                   <Field label="Bind address" htmlFor="bind" help="All interfaces is simplest.">
                     <NativeSelect id="bind" value={f.bindAddress} onChange={(e) => set("bindAddress", e.target.value)}>
                       <option value="">All interfaces</option>
-                      {(system.data?.lanAddresses ?? system.data?.lan.map((address) => ({ address, kind: "lan", label: "Local network" })) ?? []).map((a) => (
+                      {(sys?.lanAddresses ?? sys?.lan.map((address) => ({ address, kind: "lan", label: "Local network" })) ?? []).map((a) => (
                         <option key={a.address} value={a.address}>
                           {a.address} ({a.label})
                         </option>
@@ -524,9 +591,11 @@ export function CreateServerWizard() {
                     Forward TCP port {f.port} on your router to this computer. The Network tab of the server shows your addresses and runs diagnostics. The CraftPanel dashboard itself stays private.
                   </Callout>
                 )}
-                <Field label="Storage location" htmlFor="dir" help="Optional absolute path for the server files. Leave empty to use CraftPanel's data directory." error={fieldErrors.directory}>
-                  <Input id="dir" value={f.directory} onChange={(e) => set("directory", e.target.value)} placeholder="Default" className="font-mono text-xs" />
-                </Field>
+                {!remote && (
+                  <Field label="Storage location" htmlFor="dir" help="Optional absolute path for the server files. Leave empty to use CraftPanel's data directory." error={fieldErrors.directory}>
+                    <Input id="dir" value={f.directory} onChange={(e) => set("directory", e.target.value)} placeholder="Default" className="font-mono text-xs" />
+                  </Field>
+                )}
               </div>
             )}
 
@@ -535,6 +604,7 @@ export function CreateServerWizard() {
                 <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2.5 text-[13px]">
                   {[
                     ["Name", f.name],
+                    ...(multiHost ? [["Host", hostLabel]] : []),
                     ...(modpack ? [["Modpack", `${modpack.info.name} ${modpack.info.version} · ${modpack.info.serverFiles} files`]] : []),
                     ["Software", `${softwareLabel(f.software)} ${f.mcVersion}${f.build ? ` · ${buildFieldLabel(f.software)} ${f.build}` : ""}`],
                     ["Java", versionInfo.data ? `Java ${versionInfo.data.java.major}${versionInfo.data.java.available ? "" : " (will be downloaded)"}` : "—"],
@@ -547,7 +617,7 @@ export function CreateServerWizard() {
                     ["Memory", `${(f.memoryMb / 1024).toFixed(1)} GB`],
                     ["Performance", f.performancePreset ? PRESET_INFO[f.performancePreset].label : "Java defaults"],
                     ["Network", `${f.networkMode === "lan" ? "Local network" : "Internet"} · port ${f.port}${f.bindAddress ? ` · ${f.bindAddress}` : ""}`],
-                    ["Storage", f.directory || "CraftPanel data directory"],
+                    ["Storage", remote ? `${hostLabel}'s data directory` : f.directory || "CraftPanel data directory"],
                   ].map(([k, v]) => (
                     <React.Fragment key={k}>
                       <dt className="text-muted-foreground">{k}</dt>

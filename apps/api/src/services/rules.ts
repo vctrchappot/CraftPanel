@@ -10,6 +10,7 @@ import {
   describeCondition,
   evaluateHistoryCondition,
   IDLE_RUN,
+  LOCAL_HOST_ID,
   isHistoryCondition,
   isReversible,
   notFound,
@@ -35,6 +36,8 @@ import type { MapService } from "./map";
 import type { MonitoringService } from "./monitoring";
 import type { NotificationService } from "./notifications";
 import type { ServerService } from "./servers";
+import type { HostRegistry } from "./hosts";
+import type { RemoteHostClient } from "./host-hub";
 import { SleepListener } from "./sleep-listener";
 
 type Row = typeof rules.$inferSelect;
@@ -64,6 +67,7 @@ export class RuleService {
     private notifications: NotificationService,
     private activity: ActivityService,
     private monitoring?: MonitoringService,
+    private hosts?: HostRegistry,
   ) {
     // A manual start (or any other) has to find the port free.
     servers.hooks.prepareStart.push((id) => this.disarm(id));
@@ -119,6 +123,9 @@ export class RuleService {
     const problem = ruleProblem(input);
     if (problem) throw badRequest(problem);
     if (SOFTWARE_INFO[row.software].proxy && (input.when.kind === "low-tps" || input.when.kind === "tps-history")) throw badRequest("A proxy doesn't tick, so it has no TPS to watch");
+    // Sleeping stands a listener on the dashboard machine's port, and the map renderer is a plugin on the server's own disk.
+    if (row.hostId !== LOCAL_HOST_ID && ((input.then.kind === "stop" && input.then.wake) || input.then.kind === "pause-map"))
+      throw badRequest("This action isn't available for a server on a remote host yet", "Stopping, restarting, commands, announcements, backups and notifications work there.");
   }
 
   async create(serverId: string, input: z.output<typeof ruleSchema>, actor: Actor): Promise<RuleInfo> {
@@ -181,9 +188,14 @@ export class RuleService {
     const agent = this.servers.agent;
     const info = agent.info(row.id);
     const m = agent.latestMetrics(row.id);
-    const total = detectHost().memoryBytes;
-    const free = Math.min(os.freemem(), total);
-    const disk = needs.disk ? await freeDiskSpace(row.directory).catch(() => null) : null;
+    const client = this.hosts?.get(row.hostId);
+    // The memory the server competes for is its own host's: the latest sample an agent sent, not this machine.
+    const hostSample = client && client.kind === "remote" ? (client as RemoteHostClient).latestHostMetrics : null;
+    const total = client && client.kind === "remote" ? (hostSample?.memoryTotalBytes ?? 0) : detectHost().memoryBytes;
+    const free = client && client.kind === "remote" ? Math.max(0, total - (hostSample?.memoryUsedBytes ?? total)) : Math.min(os.freemem(), total);
+    const disk = needs.disk
+      ? await (client ? client.telemetry.diskSpace(row.directory) : freeDiskSpace(row.directory).catch(() => null))
+      : null;
     return {
       players: info.players.length,
       tps: m && m.tps !== null && Date.now() - m.ts < TPS_MAX_AGE_MS ? m.tps : null,
@@ -236,7 +248,7 @@ export class RuleService {
     }
   }
 
-  private async historyMet(serverId: string, w: RuleHistoryCondition, now: number): Promise<boolean> {
+  private async historyMet(serverId: string, hostId: string, w: RuleHistoryCondition, now: number): Promise<boolean> {
     if (!this.monitoring) return false;
     const range = w.windowHours === 168 ? "7d" : "24h";
     if (w.kind === "tps-history") {
@@ -244,7 +256,7 @@ export class RuleService {
       const serverBuckets: MetricBucket[] = h.range === "1h" ? [] : h.buckets;
       return evaluateHistoryCondition(w, { serverBuckets }, now).met;
     }
-    const h = await this.monitoring.hostHistory(range);
+    const h = await this.monitoring.hostHistory(range, hostId);
     const hostBuckets: HostMetricBucket[] = h.range === "1h" ? [] : h.buckets;
     return evaluateHistoryCondition(w, { hostBuckets }, now).met;
   }
@@ -253,7 +265,7 @@ export class RuleService {
     if (this.busy.has(r.id)) return;
     const before = this.runs.get(r.id) ?? (r.active ? { since: now, fired: true } : IDLE_RUN);
     const evalSnap: RuleSnapshot = isHistoryCondition(def.when)
-      ? { ...snap, historyMet: await this.historyMet(row.id, def.when, now) }
+      ? { ...snap, historyMet: await this.historyMet(row.id, row.hostId, def.when, now) }
       : snap;
     const holdMs = isHistoryCondition(def.when) || def.when.kind === "uptime" ? 0 : def.forMinutes * 60_000;
     const step = stepRule(before, conditionMet(def, evalSnap), now, holdMs);

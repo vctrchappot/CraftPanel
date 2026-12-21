@@ -31,14 +31,16 @@ export interface SettingDef {
 export function SettingsTab({ server: s }: { server: ServerDetail }) {
   // A proxy is configured in velocity.toml (Files) and the Proxy tab; it has no server.properties or game rules.
   const game = !SOFTWARE_INFO[s.software].proxy;
+  // On a remote host, game rules and switching the software still need the files on the dashboard's own disk.
+  const local = s.hostId === "local";
   return (
     <Tabs defaultValue="appearance" className="space-y-6">
       <TabsList>
         <TabsTrigger value="appearance">Appearance</TabsTrigger>
         {game && <TabsTrigger value="properties">Server properties</TabsTrigger>}
-        {game && <TabsTrigger value="gamerules">Game rules</TabsTrigger>}
+        {game && local && <TabsTrigger value="gamerules">Game rules</TabsTrigger>}
         <TabsTrigger value="runtime">Runtime</TabsTrigger>
-        <TabsTrigger value="software">{game ? "Software & version" : "Velocity version"}</TabsTrigger>
+        {local && <TabsTrigger value="software">{game ? "Software & version" : "Velocity version"}</TabsTrigger>}
         {game && <TabsTrigger value="raw">Raw file</TabsTrigger>}
         <TabsTrigger value="danger">Danger zone</TabsTrigger>
       </TabsList>

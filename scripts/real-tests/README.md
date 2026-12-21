@@ -48,6 +48,8 @@ The PowerShell command runs as the sandbox's administrator in the checkout, with
 | `modpack.mjs` | `search <query>` or `run <modrinthProjectId> <mcPort> [versionId]` | Modrinth modpack search; prepare, create, install, start, mods loaded. |
 | `modpack-upload.mjs` | `<mcPort>` | `.mrpack` upload: overrides vs. the server's port/EULA, Forge pack and junk refused, a used pack can't be reused. Needs `python3`. |
 | `modpack-fix-crash.mjs` | – | After `modpack.mjs run` with a pack that crashes (`KEEP_DATA=1`): the crash names the mod, disabling it via the mod list lets the server start. |
+| `remote-host.mjs` | `<base-url> <craftpanel-vX.Y.Z.tar.gz> [mcVersion] [mcPort]` (via `run.sh`, in a WSL sandbox with systemd) | Second machine as an agent: `install.sh --agent` from the release archive, pairing, a real Paper server created, installed, started, commanded, backed up, restored and deleted on the host; agent restart, offline host and uninstall. |
+| `agent-pin.mjs` | `<port>` (standalone, after `pnpm build`, in the WSL sandbox) | Certificate pinning against a live self-signed HTTPS dashboard: refused without a pin or with a wrong pin; pairs and connects over `wss` with the right SPKI pin. |
 | `velocity.mjs` | `[proxyPort] [paperVersion]` | Velocity proxy with a Paper backend: wiring, forwarding ready, secret not in the console; with `mineflayer` in the working directory a bot joins through the proxy and a direct join to the backend is refused. |
 
 ## Deployment package smoke test

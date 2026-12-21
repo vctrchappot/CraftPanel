@@ -53,7 +53,7 @@ Pick how CraftPanel starts with a profile: `pnpm start:<profile>`, `node apps/ap
 | `local` (default) | This computer only (`127.0.0.1`) | You manage servers on the machine you're sitting at, or through an SSH tunnel |
 | `lan` | All interfaces (`0.0.0.0`) | You manage a Pi, home server or second PC from other devices at home, or over a VPN |
 | `proxy` | `127.0.0.1`, Secure cookies, trusts loopback proxy peers | An HTTPS reverse proxy (Caddy, nginx, Cloudflare Tunnel) publishes the dashboard; configure explicit peers for a separate proxy host |
-| `headless` | API and WebSocket only, no web UI | Automation and scripts; base for future remote agents |
+| `headless` | API and WebSocket only, no web UI | Automation and scripts |
 
 First-run setup requires the token printed at startup when the dashboard binds beyond loopback, trusts a proxy, or has a configured public URL. A loopback backend behind a reverse proxy is not a local-only installation. The token is also saved in `<data dir>/setup-token.txt` and deleted once the owner exists.
 
@@ -184,6 +184,10 @@ Configure nginx's certificate and HTTP-to-HTTPS redirect separately. Restrict `1
 **Required forwarding headers:** trusted proxies must overwrite `X-Forwarded-For` with the client address and `X-Forwarded-Proto` with the browser-facing protocol. Missing or invalid client metadata is rejected. For multiple proxy hops, define the trusted chain explicitly. TLS between the proxy and CraftPanel does not prove that the browser-to-proxy hop uses HTTPS. Trust only actual proxy peers, not an entire LAN merely because it is private.
 
 `CRAFTPANEL_TRUST_PROXY=true` is a compatibility switch that trusts loopback peers only. Prefer `CRAFTPANEL_TRUSTED_PROXIES` for an explicit configuration; unrestricted `/0` trust ranges are rejected.
+
+## Remote hosts
+
+A second machine can run servers for the same dashboard: create the host in **Settings → Hosts**, then on a Linux machine `curl -fsSL https://github.com/vctrchappot/CraftPanel/releases/latest/download/install.sh | sudo bash -s -- --agent --url https://panel.example --token <token> [--pin <spki-sha256>]`. That installs `craftpanel-runtime.service` and `craftpanel-agent.service` (no dashboard; `deploy/craftpanel-agent.service`), pairs the agent and waits for it to connect; `sudo /opt/craftpanel/update.sh` later updates it as an agent. The dashboard must be reachable over HTTPS from the host (plain HTTP only to the same machine; pin a self-signed certificate with `--pin`, printed by `openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256`). Other systems pair and start the agent by hand (`node apps/api/dist/agent.js pair|run`). User guide: [Multiple hosts](https://craftpanel.vctr.site/docs/administration/multiple-hosts/).
 
 ## Application backups and moving hosts
 

@@ -1,0 +1,75 @@
+---
+title: Multiple hosts
+description: Run Minecraft servers on other machines and manage them all from one dashboard.
+sidebar:
+  order: 3
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+One CraftPanel dashboard can manage servers on several machines: the PC or Pi that runs the dashboard, plus any number of **remote hosts** such as a second Raspberry Pi, a VPS or a spare PC. Each remote host runs a small **agent** next to its own CraftPanel runtime. The agent connects **out** to the dashboard, so the remote machine needs no open port and works behind a home router or CGNAT.
+
+Everything about a server stays on its host: its files, its Java, its backups and its process, still under its own game account (Linux) or restricted token (Windows). The dashboard shows and controls it like any other server.
+
+With a single machine nothing changes: no host pickers, no extra columns.
+
+## What you need
+
+- The dashboard reachable over **HTTPS** from the remote machine (a reverse proxy or the built-in HTTPS, see [Remote access](/docs/administration/remote-access/)). Plain `http://` is only accepted for the dashboard on the same machine. For a self-signed certificate on your own network, pin it (below).
+- The dashboard's address reachable from the remote host, for example over Tailscale or your network.
+- The owner account: only owners manage hosts.
+
+## Add a host
+
+1. In the dashboard open **Settings → Hosts → Add host**, name it and press **Create**. CraftPanel shows a **pairing token**, valid for 15 minutes and usable once.
+2. On the remote Linux machine run the installer with that token (it installs the runtime and the agent as systemd services; Node.js is downloaded if needed):
+
+   ```bash
+   curl -fsSL https://github.com/vctrchappot/CraftPanel/releases/latest/download/install.sh \
+     | sudo bash -s -- --agent --url https://panel.example.com --token <token>
+   ```
+
+3. The host appears as **Online** with its hardware. Pairing creates a key pair on the remote machine; the dashboard stores only the public key and its fingerprint (shown in the host list so you can compare it).
+
+Update the remote machine later with `sudo /opt/craftpanel/update.sh`; it stays an agent machine. `sudo /opt/craftpanel/update.sh --uninstall` removes it again and keeps its data.
+
+<Aside type="note">
+The installer's `--agent` option exists for Linux. On Windows and macOS start the agent by hand next to the running CraftPanel runtime: `node apps/api/dist/agent.js pair --url <address> --token <token>`, then `node apps/api/dist/agent.js run`.
+</Aside>
+
+### A dashboard with a self-signed certificate
+
+Give the agent the certificate's fingerprint instead of turning verification off. Print it on the dashboard machine:
+
+```bash
+openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256
+```
+
+and add `--pin <fingerprint>` to the installer or `pair` command. The agent then accepts exactly that certificate and nothing else.
+
+## Create a server on a host
+
+With at least one remote host connected, **Create a server → Basics** asks where the server should run. The hardware advice (memory, performance preset) is calculated for the chosen machine. Ports are per host: two servers on different hosts can both use 25565. The server list and the Overview then show a **Host** column.
+
+## What works on a remote host
+
+Working on a remote host today: installing and updating the server software, start, stop, restart, kill, the console and commands, `server.properties`, the file manager (files up to 2 GB through the dashboard), the server icon, backups (kept on the host that runs the server, with verify, restore, download and delete), tasks, schedules and rules, performance history of the host.
+
+**Not yet** on a remote host: players and their profiles, worlds, plugins and mods, maps, Velocity proxies, modpacks, switching the software, changing the Java path, the Network and Performance pages and the in-game info command. These pages are hidden for a remote server and their API answers `501 remote_unsupported`. Servers on the dashboard machine keep every feature.
+
+Application backups cover the dashboard machine: servers and backups on remote hosts stay on their hosts.
+
+## When a host is offline
+
+The dashboard shows the host as **Offline** and its servers as **Unknown**. The Minecraft servers themselves keep running, because the runtime on the host owns them; restarting the dashboard or the agent doesn't stop them. While a host is offline, start, stop, files and backups answer *503 host disconnected* instead of waiting: nothing is queued, so check the real state once the host is back before trying again. The agent reconnects by itself with growing pauses. If the connection drops during a live backup, the agent turns autosave back on.
+
+## Rename, re-pair, revoke, remove
+
+- **Rename** changes the display name only.
+- **Re-pair** creates a new token, for example after reinstalling the remote machine.
+- **Revoke** deletes the stored key and disconnects the agent at once; it must pair again to come back.
+- **Remove** is only possible when no server is left on the host. Delete or move its servers first.
+
+## Security
+
+The dashboard never connects to the host. The agent proves its identity with an Ed25519 signature over a fresh challenge on every connection; no secret is sent. Every request carries a session, a counting sequence number and a deadline, and a request that missed its deadline is dropped unexecuted. Files are only reachable by server, inside that server's folder on the host. Large files (uploads, downloads, backups) move over short-lived single-use transfer links that are limited in size and checked with SHA-256, not through the control connection. See [Security](/docs/reference/security/) for the general model.
