@@ -7,5 +7,5 @@
   "types": "src/index.ts",
   "exports": { ".": "./src/index.ts" },
   "scripts": { "typecheck": "tsc -p tsconfig.json" },
-  "dependencies": {"@craftpanel/shared": "workspace:*", "@craftpanel/backup": "workspace:*", "tar": "^7.5.22"}
+  "dependencies": {"@craftpanel/shared": "workspace:*", "@craftpanel/backup": "workspace:*", "tar": "^8.0.2"}
 }
