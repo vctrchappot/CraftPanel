@@ -642,6 +642,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
     );
     if (body.bindAddress && !lanAddresses().some((a) => a.address === body.bindAddress) && body.bindAddress !== "127.0.0.1")
       throw badRequest("That address does not belong to a network interface on this machine");
+    await ctx.tunnels.requireBindAllowed(req.params.id, body.bindAddress);
     const updated = await servers.update(req.params.id, { networkMode: body.mode, port: body.port, bindAddress: body.bindAddress }, actorOf(req));
     return servers.detail(updated);
   });

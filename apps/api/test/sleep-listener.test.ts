@@ -58,6 +58,14 @@ async function listen(onWake: (remote: string) => void = () => undefined) {
 }
 
 describe("sleeping server listener", () => {
+  it("answers through a tunnel that sends the player's address first", async () => {
+    const port = await listen();
+    const address = Buffer.from([203, 0, 113, 7, 127, 0, 0, 1, 0xc3, 0x50, 0x63, 0xdd]);
+    const header = Buffer.concat([Buffer.from("\r\n\r\n\0\r\nQUIT\n", "latin1"), Buffer.from([0x21, 0x11, 0, address.length]), address]);
+    const sent = Buffer.concat([header, handshake(1), frame(0)]);
+    expect(firstJson(await talk(port, sent)).json.version).toMatchObject({ protocol: 767 });
+    expect(firstJson(await talk(port, sent.subarray(0, 5), sent.subarray(5, 20), sent.subarray(20))).json.version).toMatchObject({ protocol: 767 });
+  });
   it("answers the server list ping with the sleeping notice and the client's protocol", async () => {
     const port = await listen();
     const res = await talk(port, handshake(1, 800), frame(0));

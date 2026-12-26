@@ -178,3 +178,64 @@ export function fabricProxyLiteConfig(existing: string | null, opts: { secret: s
   }
   return setTomlKey(t, "secret", tomlString(opts.secret));
 }
+
+// ---- PROXY protocol: the player's real address through a tunnel ------------------------------
+
+/**
+ * Set one scalar in a block-style YAML file, e.g. ["proxies", "proxy-protocol"]; everything else, comments
+ * included, stays. Missing sections (or the file) are created. `literal` is already YAML.
+ */
+export function setYamlKey(existing: string | null, path: string[], literal: string): string {
+  const ls = existing ? lines(existing) : [];
+  const skip = (l: string) => l.trim() === "" || l.trim().startsWith("#");
+  let start = 0;
+  let end = ls.length;
+  let pad = "";
+  for (let depth = 0; ; depth++) {
+    const last = depth === path.length - 1;
+    const key = new RegExp(`^${pad}(?:${path[depth]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|"${path[depth]}"|'${path[depth]}'):(?:\\s|$)`);
+    const at = ls.findIndex((l, i) => i >= start && i < end && key.test(l));
+    if (at === -1) {
+      while (end > start && skip(ls[end - 1]!)) end--;
+      ls.splice(end, 0, ...path.slice(depth).map((k, i, rest) => `${pad}${"  ".repeat(i)}${k}:${i === rest.length - 1 ? ` ${literal}` : ""}`));
+      break;
+    }
+    if (last) {
+      // The old value may be a list or section on the lines below; list items can sit at the key's own indentation.
+      let rest = at + 1;
+      for (let i = rest; i < end; i++) {
+        if (skip(ls[i]!)) continue;
+        if (indentOf(ls[i]!) > pad.length || ls[i]!.startsWith(`${pad}- `)) rest = i + 1;
+        else break;
+      }
+      ls.splice(at, rest - at, `${pad}${path[depth]}: ${literal}`);
+      break;
+    }
+    // "section: {}" has to become a block before anything can go into it.
+    if (/:\s*(\{\s*\}|null|~)\s*$/.test(ls[at]!)) ls[at] = `${pad}${path[depth]}:`;
+    let next = at + 1;
+    while (next < end && (skip(ls[next]!) || indentOf(ls[next]!) > pad.length)) next++;
+    start = at + 1;
+    end = next;
+    const child = ls.slice(start, end).find((l) => !skip(l));
+    pad = " ".repeat(child ? indentOf(child) : pad.length + 2);
+  }
+  return ls.join("\n") + "\n";
+}
+
+/** Paper 1.19+: read the player's address from the header a tunnel sends. */
+export const paperProxyProtocol = (existing: string | null, enabled: boolean) => setYamlKey(existing, ["proxies", "proxy-protocol"], String(enabled));
+
+/** The same for Velocity, in the [advanced] table of velocity.toml. */
+export function velocityProxyProtocol(existing: string | null, enabled: boolean): string {
+  const ls = existing ? lines(existing) : [];
+  const start = ls.findIndex((l) => /^\s*\[\s*advanced\s*\]\s*(#.*)?$/.test(l));
+  const literal = `haproxy-protocol = ${enabled}`;
+  if (start === -1) return [...ls, ...(ls.length ? [""] : []), "[advanced]", literal].join("\n") + "\n";
+  let end = ls.findIndex((l, i) => i > start && TABLE.test(l));
+  if (end === -1) end = ls.length;
+  const at = ls.findIndex((l, i) => i > start && i < end && keyLine("haproxy-protocol").test(l));
+  if (at === -1) ls.splice(start + 1, 0, literal);
+  else ls[at] = literal;
+  return ls.join("\n") + "\n";
+}

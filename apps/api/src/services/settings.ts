@@ -1,5 +1,5 @@
 import { appSettings, eq, type Database } from "@craftpanel/database";
-import type { AccessPolicy } from "@craftpanel/network";
+import type { AccessPolicy, SshKey, VpsConfig } from "@craftpanel/network";
 import { ASSISTANT_DEFAULTS, NOTIFICATION_CATEGORIES, type AssistantSettings, type NotificationCategory, type Role } from "@craftpanel/shared";
 
 export interface EmailSettings {
@@ -27,6 +27,10 @@ export interface AppSettings {
   publicIp: string | null;
   /** Agent key of the linked playit.gg account ("" = not linked). Never sent to the browser. */
   playitSecret: string;
+  /** SSH key CraftPanel signs in with at ngrok and the own relay server. The private half never leaves this machine. */
+  tunnelKey: SshKey | null;
+  /** The own relay server (VPS) tunnels can go through. */
+  tunnelVps: VpsConfig | null;
   /** Ship the `/trigger craftpanel` info datapack to managed worlds. */
   infoCommand: boolean;
   /** Which client addresses may use the dashboard (only matters when it listens beyond loopback). */
@@ -59,6 +63,8 @@ const DEFAULTS: AppSettings = {
   ddnsToken: "",
   publicIp: null,
   playitSecret: "",
+  tunnelKey: null,
+  tunnelVps: null,
   infoCommand: true,
   dashboardAccess: "private",
   allowedNetworks: [],
@@ -114,6 +120,7 @@ export class SettingsService {
       ...s,
       ddnsToken: s.ddnsToken ? REDACTED : "",
       playitSecret: s.playitSecret ? REDACTED : "",
+      tunnelKey: s.tunnelKey ? { ...s.tunnelKey, privateKey: REDACTED } : null,
       // The webhook URL is itself the credential.
       notifyDiscordWebhook: s.notifyDiscordWebhook ? REDACTED : "",
       notifyEmail: { ...s.notifyEmail, password: s.notifyEmail.password ? REDACTED : "" },

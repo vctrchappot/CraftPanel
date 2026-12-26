@@ -63,7 +63,21 @@ function text(s: string): Buffer {
   return Buffer.concat([writeVarInt(b.length), b]);
 }
 
-type Phase = "handshake" | "status" | "login" | "done";
+const PROXY_V2 = Buffer.from("\r\n\r\n\0\r\nQUIT\n", "latin1");
+
+/**
+ * Length of the PROXY protocol v2 header a tunnel puts in front of a connection when real player addresses are on;
+ * 0 without one, null while it is incomplete.
+ */
+export function proxyHeaderLength(buf: Buffer): number | null {
+  const n = Math.min(buf.length, PROXY_V2.length);
+  if (!buf.subarray(0, n).equals(PROXY_V2.subarray(0, n))) return 0;
+  if (buf.length < 16) return null;
+  const total = 16 + buf.readUInt16BE(14);
+  return buf.length < total ? null : total;
+}
+
+type Phase = "proxy" | "handshake" | "status" | "login" | "done";
 
 export class SleepListener {
   private connections = new Set<net.Socket>();
@@ -117,11 +131,18 @@ export class SleepListener {
     socket.on("close", () => this.connections.delete(socket));
     socket.on("error", () => socket.destroy());
     let buf = Buffer.alloc(0);
-    let phase: Phase = "handshake";
+    let phase: Phase = "proxy";
     let protocol = 0;
     const remote = socket.remoteAddress ?? "unknown";
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
+      if (buf.length > 4 * MAX_PACKET) return void socket.destroy();
+      if (phase === "proxy") {
+        const header = proxyHeaderLength(buf);
+        if (header === null) return;
+        buf = buf.subarray(header);
+        phase = "handshake";
+      }
       for (;;) {
         if (phase === "done") return;
         if (buf[0] === 0xfe) return void socket.destroy(); // pre-1.7 ping, not worth answering

@@ -19,6 +19,7 @@ import {
   HANGAR_VERSION_ID,
   hangarVersions,
   inspectAddonJar,
+  installFloodgatePlugin,
   installHangarVersion,
   installModrinthVersion,
   listAddonMetas,
@@ -46,6 +47,7 @@ export function offlineUuid(name: string): string {
 }
 
 /** Which jars in plugins/ came from Hangar (project + version), for update checks. */
+const FABRIC_API = "P7dR8mSH";
 const HANGAR_INDEX = ".craftpanel-hangar.json";
 /** Which jars in plugins/ or mods/ came from Modrinth (project + version), for duplicate detection. */
 const MODRINTH_INDEX = ".craftpanel-modrinth.json";
@@ -814,6 +816,42 @@ export class GameService {
     await this.activity.event(row.id, "plugin.installed", `${this.addonLabel(row)} ${res.file} installed from Modrinth`, { actor });
     await this.activity.audit(actor, "plugin.install", row.id, { projectId: res.projectId || projectId, versionId: chosen.id, file: res.file });
     return { ...res, version: chosen.version_number };
+  }
+
+  /**
+   * Makes sure an add-on is there and switched on: enables a disabled copy, or installs it from Modrinth together with
+   * Fabric API when it needs that. Returns whether anything changed.
+   */
+  async ensureAddon(row: ServerRow, addon: { project: string; match: RegExp }, actor: Actor): Promise<boolean> {
+    const plugins = await this.plugins(row);
+    const existing = plugins.filter((p) => addon.match.test(`${p.main ?? ""} ${p.name ?? ""} ${p.file}`));
+    if (existing.some((p) => p.enabled)) return false;
+    if (existing[0]) {
+      await this.togglePlugin(row, existing[0].file, true, actor);
+      return true;
+    }
+    const res = await this.installFromModrinth(row, addon.project, undefined, actor);
+    if (SOFTWARE_INFO[row.software].modLoader === "fabric" && res.requiredDependencies.includes(FABRIC_API)) {
+      const api = plugins.find((p) => /fabric api/i.test(p.name ?? "") || p.main === "fabric-api");
+      if (api && !api.enabled) await this.togglePlugin(row, api.file, true, actor);
+      else if (!api) await this.installFromModrinth(row, FABRIC_API, undefined, actor);
+    }
+    return true;
+  }
+
+  /** Floodgate for Paper and Velocity, from GeyserMC. Returns whether anything changed. */
+  async ensureFloodgatePlugin(row: ServerRow, actor: Actor): Promise<boolean> {
+    const existing = (await this.plugins(row)).filter((p) => /floodgate/i.test(`${p.name ?? ""} ${p.file}`));
+    if (existing.some((p) => p.enabled)) return false;
+    if (existing[0]) {
+      await this.togglePlugin(row, existing[0].file, true, actor);
+      return true;
+    }
+    const res = await installFloodgatePlugin(this.pluginsDir(row), row.software === "velocity" ? "velocity" : "spigot");
+    if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
+    await this.activity.event(row.id, "plugin.installed", `${this.addonLabel(row)} ${res.file} installed from GeyserMC`, { actor });
+    await this.activity.audit(actor, "plugin.install", row.id, { source: "geysermc", version: res.version, file: res.file });
+    return true;
   }
 
   async searchModrinth(row: ServerRow, query: string, offset: number) {

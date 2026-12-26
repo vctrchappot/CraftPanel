@@ -25,7 +25,7 @@ import { NotificationService } from "./services/notifications";
 import { runtimeAccess } from "./services/runtime-access";
 import { AssistantService } from "./services/assistant/service";
 import { MapService } from "./services/map";
-import { TunnelService, type TunnelOverrides } from "./services/tunnels";
+import { TunnelService, type TunnelOverrides } from "./services/tunnels/index";
 import { SetupRestoreService } from "./services/setup-restore";
 import { recoverSetupRestores } from "./setup-restore-transaction";
 
@@ -61,7 +61,7 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const pregen = new PregenService(servers, game);
   const maps = new MapService(servers, game, settings, activity);
   const proxies = new ProxyService(servers, game, activity);
-  const tunnels = new TunnelService({ db, servers, proxies, settings, activity, dir: path.join(L.root, "tunnels"), ...opts.tunnels });
+  const tunnels = new TunnelService({ db, servers, proxies, game, settings, activity, dataDir: L.root }, opts.tunnels);
   const notifications = new NotificationService(settings, updates);
   const monitoring = new MonitoringService(db, servers, L.root);
   const rules = new RuleService(db, servers, backups, maps, notifications, activity, monitoring);

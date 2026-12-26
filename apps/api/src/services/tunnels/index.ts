@@ -1,0 +1,301 @@
+import { execFile, type spawn } from "node:child_process";
+import path from "node:path";
+import { paperProxyProtocol, velocityProxyProtocol } from "@craftpanel/config";
+import type { Database } from "@craftpanel/database";
+import { parseTailscaleStatus, tailscaleCommands, vpsSetupScript, type TailscaleState, type VpsConfig } from "@craftpanel/network";
+import { conflict, SOFTWARE_INFO, type PublicAddress, type ServerTunnels, type TunnelProviderId } from "@craftpanel/shared";
+import { SYSTEM_ACTOR, type ActivityService, type Actor } from "../activity";
+import type { GameService } from "../game";
+import { paperHasGlobalConfig, type ProxyService } from "../proxy";
+import type { ServerService } from "../servers";
+import type { SettingsService } from "../settings";
+import { BedrockService } from "./bedrock";
+import { E4mcService } from "./e4mc";
+import { PlayitTunnels } from "./playit";
+import { target, TunnelStore, type ServerRow, type TunnelDeps, type TunnelRow } from "./shared";
+import { SshTunnels, type SshProvider } from "./ssh";
+import { TunnelSupervisor } from "./supervisor";
+import { PortMapper } from "./upnp";
+
+/** Replaced by tests. */
+export interface TunnelOverrides {
+  fetch?: typeof fetch;
+  /** Starts tunnel programs when the dashboard runs them itself. */
+  spawn?: typeof spawn;
+  /** Skips the download and runs this program from the tunnels folder as the playit agent. */
+  agentPath?: string;
+  claimPollMs?: number;
+  /** Where routers are looked for. */
+  ssdp?: { address: string; port: number };
+  /** Whether a public port answers. */
+  probe?: (host: string, port: number) => Promise<boolean>;
+  tailscale?: () => Promise<TailscaleState | null>;
+}
+
+const LABELS: Record<Exclude<TunnelProviderId, "manual">, string> & { manual: string } = {
+  playit: "Internet (playit.gg)",
+  pinggy: "Internet (Pinggy, temporary)",
+  ngrok: "Internet (ngrok)",
+  vps: "Internet (own server)",
+  upnp: "Internet (your router)",
+  e4mc: "Internet (e4mc, until the next restart)",
+  manual: "Internet (own tunnel)",
+};
+const PAPER_GLOBAL = "config/paper-global.yml";
+
+/** Every way players from outside reach a server: tunnels, port forwarding and Bedrock support (Network tab). */
+export class TunnelService {
+  readonly playit: PlayitTunnels;
+  readonly ssh: SshTunnels;
+  readonly upnp: PortMapper;
+  readonly bedrock: BedrockService;
+  readonly e4mc: E4mcService;
+  private d: TunnelDeps;
+  private stopped = true;
+  private tailscale: { at: number; value: Promise<TailscaleState | null> } | null = null;
+
+  constructor(deps: { db: Database; servers: ServerService; proxies: ProxyService; game: GameService; settings: SettingsService; activity: ActivityService; dataDir: string }, private opts: TunnelOverrides = {}) {
+    const { servers, proxies, settings, activity, game } = deps;
+    const d: TunnelDeps = { servers, proxies, settings, activity, store: new TunnelStore(deps.db), processes: new TunnelSupervisor(servers.agent, deps.dataDir, { spawn: opts.spawn }), dir: path.join(deps.dataDir, "tunnels") };
+    this.d = d;
+    this.playit = new PlayitTunnels(d, {
+      ...opts,
+      // Geyser tells Bedrock players the tunnel's address and reads it when it starts.
+      addressed: (kind, id) => {
+        if (kind === "bedrock" && servers.agent.isRunning(id)) servers.restartRequired.add(id);
+      },
+    });
+    this.ssh = new SshTunnels(d, opts);
+    this.upnp = new PortMapper(d, opts);
+    this.bedrock = new BedrockService(d, game);
+    this.e4mc = new E4mcService(d, game);
+    servers.hooks.deleted.push(async (id) => {
+      await this.ssh.forget(id);
+      await this.playit.forget(id);
+      await this.upnp.forget(id);
+    });
+    // A changed port applies at the next start, so that is when tunnels follow. While the server is off nothing
+    // listens on the old port, and another server may take it, so they move at once.
+    servers.hooks.addressChanged.push(async (row) => {
+      if (!servers.agent.isRunning(row.id)) this.follow(row);
+    });
+    servers.hooks.beforeStart.push((row) => this.beforeStart(row));
+    servers.agent.on("connection", (up: boolean) => {
+      if (up && !this.stopped) void this.sync().catch(() => undefined);
+    });
+  }
+
+  async start() {
+    this.stopped = false;
+    // Otherwise the connection event does it.
+    if (this.d.servers.agent.connected) await this.sync();
+  }
+
+  /** Opens what is switched on. Tunnels that kept running in the runtime are picked up, not reopened. */
+  private async sync() {
+    const rows = new Map((await this.d.servers.rows()).map((r) => [r.id, r]));
+    await this.ssh.key();
+    await this.playit.sync();
+    await this.ssh.sync(rows);
+    this.upnp.sync(rows);
+    await this.e4mc.sync(rows);
+    await this.d.processes.closeUnclaimed();
+  }
+
+  /**
+   * For a dashboard shutdown. Tunnels in the runtime stay open for the players on them; `all` closes those too. What
+   * is switched on stays switched on for the next start.
+   */
+  async stop(all = false) {
+    this.stopped = true;
+    this.playit.reset();
+    this.ssh.reset();
+    this.upnp.reset();
+    await this.d.processes.stop(all);
+  }
+
+  private follow(row: ServerRow, proxyProtocolChanged = false) {
+    this.playit.follow(row, proxyProtocolChanged);
+    void this.ssh.follow(row).catch(() => undefined);
+    void this.upnp.follow(row).catch(() => undefined);
+  }
+
+  private async beforeStart(row: ServerRow) {
+    let t = await this.d.store.row(row.id);
+    if (!t) return;
+    if (t.e4mcAddress) await this.d.store.save(row.id, { e4mcAddress: null });
+    if (t.bedrockPort) await this.bedrock.configure(row, t);
+    // The software may have been switched to one that can't read the header; it would refuse every player.
+    if (t.realIps && this.realIpsUnsupported(row)) {
+      await this.setRealIps(row, false, SYSTEM_ACTOR);
+      t = (await this.d.store.row(row.id))!;
+    }
+    const wanted = t.realIps;
+    if (wanted || t.realIpsApplied) await this.writeProxyProtocol(row, wanted);
+    const changed = wanted !== t.realIpsApplied;
+    if (changed) {
+      await this.d.store.save(row.id, { realIpsApplied: wanted });
+      t = (await this.d.store.row(row.id))!;
+    }
+    this.follow(row, changed);
+  }
+
+  // ---- views ---------------------------------------------------------------
+
+  async view(row: ServerRow, opts: { mayLink: boolean }): Promise<ServerTunnels> {
+    const t = await this.d.store.row(row.id);
+    const s = await this.d.settings.get();
+    const [proxy, props, bedrock, e4mc, account, key, tailscale] = await Promise.all([
+      this.d.proxies.proxyOf(row.id),
+      this.d.servers.sandbox(row).readTextIfExists("server.properties").catch(() => null),
+      this.bedrock.enabled(row),
+      this.e4mc.status(row, t),
+      this.playit.account(opts.mayLink),
+      this.ssh.key(),
+      this.tailscaleStatus(),
+    ]);
+    const { expiresAt, ...pinggy } = this.ssh.status("pinggy", row.id);
+    const running = this.d.servers.agent.connected && this.d.servers.agent.isRunning(row.id);
+    const plain = (p: SshProvider) => { const { expiresAt: _, ...rest } = this.ssh.status(p, row.id); return rest; };
+    return {
+      playit: { ...this.playit.status("java", t), exists: !!t?.playitTunnelId, account },
+      pinggy: { ...pinggy, expiresAt },
+      ngrok: plain("ngrok"),
+      vps: { ...plain("vps"), port: await this.ssh.publicPort(row), config: s.tunnelVps },
+      upnp: this.upnp.status(t),
+      tailscale,
+      e4mc,
+      bedrock: {
+        unsupported: this.bedrock.unsupported(row),
+        enabled: bedrock,
+        restart: running && this.d.servers.restartRequired.has(row.id),
+        port: bedrock ? (t?.bedrockPort ?? null) : null,
+        playit: { ...this.playit.status("bedrock", t), exists: !!t?.playitBedrockId },
+      },
+      realIps: { unsupported: this.realIpsUnsupported(row), enabled: t?.realIps ?? false, restart: running && !!t && t.realIps !== t.realIpsApplied },
+      manual: { address: t?.manualAddress ?? null },
+      ssh: { publicKey: key.publicKey, vpsSetup: vpsSetupScript(key.publicKey) },
+      persistent: this.d.processes.persistent,
+      target: target(row),
+      behindProxy: proxy ? { id: proxy.proxy.id, name: proxy.proxy.name } : null,
+      offlineMode: /^\s*online-mode\s*[=:]\s*false\s*$/m.test(props ?? ""),
+    };
+  }
+
+  /** Addresses for the Connect card: only ways that are open right now, plus the one the person entered. */
+  async publicAddresses(id: string): Promise<PublicAddress[]> {
+    const t = await this.d.store.row(id);
+    const open: [TunnelProviderId, string | null][] = [
+      ["playit", online(this.playit.status("java", t))],
+      ["vps", online(this.ssh.status("vps", id))],
+      ["ngrok", online(this.ssh.status("ngrok", id))],
+      ["pinggy", online(this.ssh.status("pinggy", id))],
+      ["upnp", online(this.upnp.status(t))],
+      ["e4mc", this.e4mc.address(id, t)],
+      ["manual", t?.manualAddress ?? null],
+    ];
+    return open.flatMap(([provider, address]) => (address ? [{ provider, address, label: LABELS[provider] }] : []));
+  }
+
+  /** Asked at most every few seconds, however many tabs are open. */
+  private tailscaleStatus(): Promise<TailscaleState | null> {
+    if (!this.tailscale || Date.now() - this.tailscale.at > 10_000) this.tailscale = { at: Date.now(), value: (this.opts.tailscale ?? askTailscale)().catch(() => null) };
+    return this.tailscale.value;
+  }
+
+  // ---- changes -------------------------------------------------------------
+
+  async setSsh(provider: SshProvider, row: ServerRow, enabled: boolean, actor: Actor, port?: number) {
+    if (enabled && provider !== "pinggy") await this.requireNoRealIps(row);
+    await this.ssh.set(provider, row, enabled, actor, port);
+  }
+
+  async setUpnp(row: ServerRow, enabled: boolean, actor: Actor) {
+    if (enabled) await this.requireNoRealIps(row);
+    await this.upnp.set(row, enabled, actor);
+  }
+
+  async setBedrock(row: ServerRow, enabled: boolean, actor: Actor) {
+    const t = await this.d.store.row(row.id);
+    if (enabled) await this.requireNoRealIps(row);
+    else if (t?.playitBedrockEnabled) await this.playit.set("bedrock", row, false, actor);
+    await this.bedrock.set(row, enabled, t, actor);
+    await this.upnp.follow(row).catch(() => undefined);
+  }
+
+  async setVps(vps: VpsConfig | null, actor: Actor) {
+    await this.ssh.setVps(vps);
+    await this.d.activity.audit(actor, vps ? "tunnel.vps_set" : "tunnel.vps_removed", null, vps ? { host: vps.host, user: vps.user } : undefined);
+  }
+
+  async setManual(row: ServerRow, address: string, actor: Actor) {
+    await this.d.store.save(row.id, { manualAddress: address || null });
+    await this.d.activity.audit(actor, "tunnel.manual_address", row.id, { address });
+  }
+
+  // ---- players' real addresses ---------------------------------------------
+
+  private realIpsUnsupported(row: ServerRow): string | null {
+    if (row.software === "velocity") return null;
+    if (row.software !== "paper" && row.software !== "purpur") return `${SOFTWARE_INFO[row.software].label} can't read them; Paper, Purpur and Velocity can`;
+    return paperHasGlobalConfig(row.mcVersion) ? null : "Needs Minecraft 1.19 or newer";
+  }
+
+  private async requireNoRealIps(row: ServerRow) {
+    if ((await this.d.store.row(row.id))?.realIps) throw conflict("This doesn't work together with real player addresses", "With them on, the server only accepts players from playit.gg and Pinggy. Switch them off first.");
+  }
+
+  /**
+   * playit.gg and Pinggy can put the player's address in front of each connection (PROXY protocol). The server then
+   * refuses connections without it and would believe a forged one, so it only listens on this computer meanwhile.
+   */
+  async setRealIps(row: ServerRow, enabled: boolean, actor: Actor) {
+    const t = await this.d.store.row(row.id);
+    if ((t?.realIps ?? false) === enabled) return;
+    if (enabled) {
+      const why = this.realIpsUnsupported(row);
+      if (why) throw conflict("This server can't use real player addresses", why);
+      const others = [t?.ngrokEnabled && "ngrok", t?.vpsEnabled && "your own server", t?.upnpEnabled && "port forwarding", t?.bedrockPort && "Bedrock players"].filter(Boolean);
+      if (others.length) throw conflict(`Real player addresses don't work together with ${others.join(" and ")}`, "Turn that off first. They need playit.gg or Pinggy.");
+      if (await this.d.proxies.proxyOf(row.id)) throw conflict("This server is behind a proxy", "Switch this on for the proxy instead; it passes the addresses on.");
+      await this.d.store.save(row.id, { realIps: true, realIpsBind: row.bindAddress });
+      if (row.bindAddress !== "127.0.0.1") await this.d.servers.update(row.id, { bindAddress: "127.0.0.1" }, actor);
+    } else {
+      await this.d.store.save(row.id, { realIps: false, realIpsBind: null });
+      if (row.bindAddress === "127.0.0.1" && t?.realIpsBind !== "127.0.0.1") await this.d.servers.update(row.id, { bindAddress: t?.realIpsBind ?? "" }, actor);
+    }
+    if (this.d.servers.agent.isRunning(row.id)) this.d.servers.restartRequired.add(row.id);
+    await this.d.activity.event(row.id, "tunnel.real_ips", `Real player addresses ${enabled ? "on" : "off"} from the next start`, { actor });
+    await this.d.activity.audit(actor, "tunnel.real_ips", row.id, { enabled });
+  }
+
+  /** The Network settings must not expose a server that believes forged addresses. */
+  async requireBindAllowed(id: string, bindAddress: string) {
+    if (bindAddress !== "127.0.0.1" && (await this.d.store.row(id))?.realIps) throw conflict("With real player addresses on, the server only listens on this computer", "Switch them off under \"Play over the internet\" to use another bind address.");
+  }
+
+  private async writeProxyProtocol(row: ServerRow, enabled: boolean) {
+    const velocity = row.software === "velocity";
+    if (!velocity && row.software !== "paper" && row.software !== "purpur") return;
+    const file = velocity ? "velocity.toml" : PAPER_GLOBAL;
+    const sb = this.d.servers.sandbox(row);
+    const before = await sb.readTextIfExists(file);
+    const after = (velocity ? velocityProxyProtocol : paperProxyProtocol)(before, enabled);
+    if (after === before) return;
+    if (!velocity) await sb.mkdir("config");
+    await sb.writeText(file, after);
+  }
+}
+
+const online = (s: { state: string; address: string | null }) => (s.state === "online" ? s.address : null);
+
+async function askTailscale(): Promise<TailscaleState | null> {
+  for (const command of tailscaleCommands()) {
+    const out = await new Promise<string | null>((resolve) =>
+      // The Mac app's program opens the app instead of answering unless it is told to act as the command line client.
+      execFile(command, ["status", "--json"], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, TAILSCALE_BE_CLI: "1" } }, (err, stdout) => resolve((err as NodeJS.ErrnoException | null)?.code === "ENOENT" ? null : stdout)),
+    );
+    if (out !== null) return parseTailscaleStatus(out) ?? { state: "stopped", ip: null, name: null, devices: 0, online: 0 };
+  }
+  return null;
+}

@@ -86,7 +86,7 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
         </Section>
       </div>
 
-      {canManage && <InternetAccess server={s} port={n.port} forwardTarget={forwardTarget ?? null} vpnAddress={n.lan.find((a) => a.kind === "vpn")?.address ?? null} />}
+      {canManage && <InternetAccess server={s} port={n.port} forwardTarget={forwardTarget ?? null} />}
 
       <div className="grid gap-10 lg:grid-cols-2 [&>*]:min-w-0">
         {canManage && (

@@ -80,6 +80,7 @@ const BY_PREFIX: Record<string, EventIcon> = {
   schedule: "schedule",
   ddns: "network",
   tunnel: "network",
+  bedrock: "network",
   craftpanel: "update",
   java: "java",
 };

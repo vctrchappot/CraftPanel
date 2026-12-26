@@ -355,4 +355,6 @@ export const DDNS_PROVIDERS: Record<string, DdnsProvider> = { duckdns: duckDns }
 // ---- Tunnels -------------------------------------------------------------
 
 export * from "./playit";
-export * from "./pinggy";
+export * from "./ssh";
+export * from "./tailscale";
+export * from "./upnp";

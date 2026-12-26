@@ -101,8 +101,27 @@ export const serverTunnels = sqliteTable("server_tunnels", {
   playitEnabled: integer("playit_enabled", { mode: "boolean" }).notNull().default(false),
   /** Last address playit.gg reported. */
   playitAddress: text("playit_address"),
-  /** Address of a tunnel the person runs themselves (ngrok, frp, a VPS …), only shown to players. */
+  /** Address of a tunnel the person runs themselves (frp, bore …), only shown to players. */
   manualAddress: text("manual_address"),
+  ngrokEnabled: integer("ngrok_enabled", { mode: "boolean" }).notNull().default(false),
+  /** Relay on the person's own server; its public port (null: the server's own port). */
+  vpsEnabled: integer("vps_enabled", { mode: "boolean" }).notNull().default(false),
+  vpsPort: integer("vps_port"),
+  /** Port forwarding through UPnP, and the ports the router was last asked for, e.g. "TCP:25565,UDP:19132". */
+  upnpEnabled: integer("upnp_enabled", { mode: "boolean" }).notNull().default(false),
+  upnpPorts: text("upnp_ports").notNull().default(""),
+  /** Tunnels tell the server each player's address (PROXY protocol): wanted, and as of the last start. */
+  realIps: integer("real_ips", { mode: "boolean" }).notNull().default(false),
+  realIpsApplied: integer("real_ips_applied", { mode: "boolean" }).notNull().default(false),
+  /** Bind address to return to when that is switched off. */
+  realIpsBind: text("real_ips_bind"),
+  /** Domain the e4mc mod reported in the current run. */
+  e4mcAddress: text("e4mc_address"),
+  /** Bedrock players through Geyser: its port (TCP and UDP), and their own playit.gg tunnel. */
+  bedrockPort: integer("bedrock_port"),
+  playitBedrockId: text("playit_bedrock_id"),
+  playitBedrockEnabled: integer("playit_bedrock_enabled", { mode: "boolean" }).notNull().default(false),
+  playitBedrockAddress: text("playit_bedrock_address"),
 });
 
 export const events = sqliteTable(

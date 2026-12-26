@@ -5,19 +5,22 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { servers } from "@craftpanel/database";
-import { dataLayout } from "@craftpanel/server-runtime";
+import { eq, serverTunnels, servers } from "@craftpanel/database";
+import { dataLayout, TunnelHost, type RuntimeAgent } from "@craftpanel/server-runtime";
 import type { ServerTunnels } from "@craftpanel/shared";
 import { createContext } from "../src/bootstrap";
 import { buildApp } from "../src/app";
 import type { AppContext } from "../src/context";
+import { e4mcDomain } from "../src/services/tunnels/e4mc";
+import { TunnelSupervisor } from "../src/services/tunnels/supervisor";
 import type { AppConfig } from "../src/config";
+import { router as fakeRouter } from "../../../packages/network/test/router";
 
 /** playit.gg's API as far as CraftPanel uses it. */
 const cloud = {
   claim: "WaitingForUserVisit",
   createError: null as string | null,
-  tunnels: [] as { id: string; port: string; ip: string; enabled: boolean }[],
+  tunnels: [] as { id: string; port: string; ip: string; enabled: boolean; type?: string; proxy?: string | null }[],
   calls: [] as { path: string; auth: string | null; body: any }[],
 };
 const fakeFetch = (async (url: string, init: RequestInit) => {
@@ -32,15 +35,16 @@ const fakeFetch = (async (url: string, init: RequestInit) => {
     case "/claim/setup": return ok(cloud.claim);
     case "/claim/exchange": return ok({ secret_key: "s3cret" });
     case "/v1/agents/rundata":
-      return ok({ tunnels: cloud.tunnels.filter((t) => t.enabled).map((t) => ({ id: t.id, display_address: `${t.id}.joinmc.link`, tunnel_type: "minecraft-java", agent_config: { fields: [{ name: "local_ip", value: t.ip }, { name: "local_port", value: t.port }] } })), pending: [] });
+      return ok({ tunnels: cloud.tunnels.filter((t) => t.enabled).map((t) => ({ id: t.id, display_address: `${t.id}.joinmc.link`, tunnel_type: t.type ?? "minecraft-java", agent_config: { fields: [{ name: "local_ip", value: t.ip }, { name: "local_port", value: t.port }] } })), pending: [] });
     case "/v1/tunnels/create": {
       if (cloud.createError) return fail(cloud.createError);
-      const t = { id: `t${cloud.tunnels.length + 1}`, ...fields(body.origin.data.config), enabled: true };
+      const t = { id: `t${cloud.tunnels.length + 1}`, ...fields(body.origin.data.config), enabled: true, type: body.ports.details as string, proxy: null as string | null };
       cloud.tunnels.push(t);
       return ok({ id: t.id });
     }
     case "/v1/tunnels/config": Object.assign(find()!, fields(body.new_config)); return ok(null);
     case "/tunnels/enable": { const t = find(); if (!t) return fail("TunnelNotFound"); t.enabled = body.enabled; return ok(null); }
+    case "/tunnels/proxy/set": find()!.proxy = body.proxy_protocol; return ok(null);
     case "/tunnels/delete": cloud.tunnels = cloud.tunnels.filter((t) => t.id !== body.tunnel_id); return ok(null);
   }
   return fail("unexpected");
@@ -52,9 +56,11 @@ let app: FastifyInstance;
 let owner: Record<string, string>;
 let admin: Record<string, string>;
 const launches: { command: string; args: string[] }[] = [];
+let router: Awaited<ReturnType<typeof fakeRouter>>;
+const relay = { reachable: false, ngrok: false };
 const sshOutput = "tcp://abcde-203-0-113-7.run.pinggy-free.link:39787\\r\\n";
 
-async function addServer(name: string, port: number, software: "paper" | "velocity" = "paper") {
+async function addServer(name: string, port: number, software: "paper" | "velocity" | "fabric" = "paper") {
   const id = crypto.randomUUID();
   const directory = path.join(root, "servers", id);
   await fs.mkdir(directory, { recursive: true });
@@ -70,17 +76,28 @@ beforeAll(async () => {
   const config: AppConfig = { profile: "local", serveWeb: false, logFormat: "json", tls: null, host: "127.0.0.1", port: 0, layout: dataLayout(root), corsOrigins: [], secureCookies: false, trustProxy: false, publicUrl: null, webDir: null, sessionTtlMs: 3600_000, logLevel: "silent", isLoopbackOnly: true };
   // Stand-in for playitd: online with every tunnel of the pretend account after the subscription.
   const agent = (ids: string[]) => `process.stdin.once("data", () => console.log(JSON.stringify({message_kind:"event",data:{event:{type:"lifecycle",data:{state:"running",data:{account_status:"verified",tunnels:${JSON.stringify(ids)}.map((id) => ({id,display_address:id+".joinmc.link",is_disabled:false})),pending_tunnels:[],notices:[]}}}}}))).on("end", () => process.exit(0))`;
+  router = await fakeRouter();
   ctx = await createContext(config, {
     tunnels: {
+      ssdp: router.ssdp,
       fetch: fakeFetch,
-      agentPath: "playitd",
+      agentPath: path.join(root, "tunnels", "playitd"),
       claimPollMs: 10,
-      launch: (command, args) => {
-        launches.push({ command, args });
-        return spawn(process.execPath, ["-e", command === "ssh" ? `process.stdout.write("${sshOutput}"); setInterval(() => {}, 1000)` : agent(["t1", "t2", "own"])], { stdio: ["pipe", "pipe", "pipe"] });
-      },
+      probe: async () => relay.reachable,
+      tailscale: async () => ({ state: "running", ip: "100.64.0.5", name: "home.tail1.ts.net", devices: 2, online: 1 }),
+      spawn: ((command: string, args: string[], opts: object) => {
+        launches.push({ command: path.basename(command), args });
+        const last = args.at(-1)!;
+        const script = command !== "ssh" ? agent(["t1", "t2", "t3", "own"])
+          : last === "tcp" ? (relay.ngrok ? `console.log("Forwarding tcp://0.tcp.eu.ngrok.io:12345"); setInterval(() => {}, 1000)` : `console.error("v2@connect.ngrok-agent.com: Permission denied (publickey)."); process.exitCode = 255`)
+          : last === "vps.example.com" ? `console.error("debug1: remote forward success for: listen 0.0.0.0:25565, connect 127.0.0.1:1"); setInterval(() => {}, 1000)`
+          : `process.stdout.write("${sshOutput}"); setInterval(() => {}, 1000)`;
+        return spawn(process.execPath, ["-e", script], opts);
+      }) as unknown as typeof spawn,
     },
   });
+  await fs.mkdir(path.join(root, "tunnels"), { recursive: true });
+  await fs.writeFile(path.join(root, "tunnels", "playitd"), "");
   app = await buildApp(ctx, { logger: false });
   await ctx.tunnels.start();
   const session = (r: Awaited<ReturnType<typeof app.inject>>) => ({ cookie: String(r.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": r.json().csrfToken as string });
@@ -89,7 +106,8 @@ beforeAll(async () => {
   admin = session(await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "admin", password: "admin-password-1" } }));
 });
 afterAll(async () => {
-  ctx.tunnels.stop();
+  await ctx.tunnels.stop();
+  router.close();
   await app.close();
   ctx.database.close();
   await fs.rm(root, { recursive: true, force: true, maxRetries: 5 });
@@ -188,9 +206,133 @@ describe("internet tunnels", () => {
     for (const provider of ["playit", "pinggy"]) expect((await call(owner, "PUT", `/api/servers/${backend}/tunnels/${provider}`, { enabled: true })).statusCode).toBe(409);
   });
 
+  it("opens a tunnel through the own server once and explains a closed firewall", async () => {
+    expect((await call(admin, "PUT", "/api/tunnels/vps", { host: "vps.example.com" })).statusCode).toBe(403);
+    expect((await call(owner, "PUT", `/api/servers/${id}/tunnels/vps`, { enabled: true })).statusCode).toBe(409);
+    for (const bad of [{ host: "-oProxyCommand=x" }, { host: "a b" }, { host: "ok.example.com", user: "Root;" }]) expect((await call(owner, "PUT", "/api/tunnels/vps", bad)).statusCode).toBe(400);
+    expect((await call(owner, "PUT", "/api/tunnels/vps", { host: "vps.example.com", address: "play.example.com" })).statusCode).toBe(204);
+    await call(owner, "PUT", `/api/servers/${id}/tunnels/vps`, { enabled: true, port: 25565 });
+    await vi.waitFor(async () => expect((await view(id)).vps).toMatchObject({ state: "error", message: expect.stringContaining("can't be reached") }));
+    await call(owner, "PUT", `/api/servers/${id}/tunnels/vps`, { enabled: false });
+    relay.reachable = true;
+    const v = await call(owner, "PUT", `/api/servers/${id}/tunnels/vps`, { enabled: true });
+    expect(v.statusCode).toBe(200);
+    await vi.waitFor(async () => expect((await view(id)).vps).toMatchObject({ state: "online", address: "play.example.com", port: 25565 }));
+    // The private key goes through a private file and never reaches the browser.
+    const args = launches.at(-1)!.args;
+    const key = await fs.readFile(args.find((a) => a.startsWith("IdentityFile="))!.slice("IdentityFile=".length).replace(/"/g, ""), "utf8");
+    expect(key).toContain("OPENSSH PRIVATE KEY");
+    for (const url of ["/api/settings", `/api/servers/${id}/tunnels`]) expect((await call(owner, "GET", url)).body).not.toContain("PRIVATE KEY");
+    const other = await addServer("Other", 25640);
+    expect((await call(owner, "PUT", `/api/servers/${other}/tunnels/vps`, { enabled: true, port: 25565 })).statusCode).toBe(409);
+    expect((await call(owner, "DELETE", "/api/tunnels/vps")).statusCode).toBe(204);
+    expect((await view(id)).vps).toMatchObject({ state: "off", config: null });
+  });
+
+  it("explains that ngrok needs the key, and connects once it has it", async () => {
+    await call(owner, "PUT", `/api/servers/${id}/tunnels/ngrok`, { enabled: true });
+    await vi.waitFor(async () => expect((await view(id)).ngrok).toMatchObject({ state: "error", message: "ngrok doesn't know CraftPanel's key" }));
+    await call(owner, "PUT", `/api/servers/${id}/tunnels/ngrok`, { enabled: false });
+    relay.ngrok = true;
+    await call(owner, "PUT", `/api/servers/${id}/tunnels/ngrok`, { enabled: true });
+    await vi.waitFor(async () => expect((await view(id)).ngrok).toMatchObject({ state: "online", address: "0.tcp.eu.ngrok.io:12345" }));
+    expect((await view(id)).ssh.publicKey).toMatch(/^ssh-ed25519 /);
+  });
+
+  it("real player addresses: only with tunnels that send them, and only on this computer", async () => {
+    const put = (name: string, enabled: boolean) => call(owner, "PUT", `/api/servers/${id}/tunnels/${name}`, { enabled });
+    expect((await put("real-ips", true)).json().error.message).toContain("ngrok");
+    await put("ngrok", false);
+    expect((await put("real-ips", true)).json()).toMatchObject({ realIps: { enabled: true, restart: false } });
+    expect((await call(owner, "GET", `/api/servers/${id}/network`)).json().bindAddress).toBe("127.0.0.1");
+    expect((await call(owner, "PUT", `/api/servers/${id}/network`, { mode: "wan", port: 25602, bindAddress: "" })).statusCode).toBe(409);
+    for (const other of ["ngrok", "upnp"]) expect((await put(other, true)).statusCode).toBe(409);
+    // Applied together with the server's own setting, at its start.
+    expect(cloud.tunnels[0]!.proxy ?? null).toBeNull();
+    const start = async () => { for (const hook of ctx.servers.hooks.beforeStart) await hook(await ctx.servers.row(id)); };
+    await start();
+    const paper = path.join(root, "servers", id, "config", "paper-global.yml");
+    expect(await fs.readFile(paper, "utf8")).toBe("proxies:\n  proxy-protocol: true\n");
+    await vi.waitFor(() => expect(cloud.tunnels[0]!.proxy).toBe("proxy-protocol-v2"));
+    await put("pinggy", true);
+    await vi.waitFor(async () => expect((await view(id)).pinggy.state).toBe("online"));
+    expect(launches.at(-1)!.args.at(-1)).toBe("x:haproxy:v2");
+    await put("real-ips", false);
+    expect((await call(owner, "GET", `/api/servers/${id}/network`)).json().bindAddress).toBe("");
+    await start();
+    expect(await fs.readFile(paper, "utf8")).toBe("proxies:\n  proxy-protocol: false\n");
+    await vi.waitFor(() => expect(cloud.tunnels[0]!.proxy).toBeNull());
+    // Pinggy fixes the setting when it connects.
+    await vi.waitFor(async () => expect((await view(id)).pinggy.state).toBe("error"));
+    const fabric = await addServer("Mods", 25650, "fabric");
+    expect((await view(fabric)).realIps.unsupported).toMatch(/Fabric/);
+  });
+
+  it("asks the router only when switched on, and takes back only its own rules", async () => {
+    const home = await addServer("Home", 25660);
+    const upnp = async (enabled: boolean) => (await call(owner, "PUT", `/api/servers/${home}/tunnels/upnp`, { enabled })).json() as ServerTunnels;
+    expect(router.mappings.size).toBe(0);
+    expect((await upnp(true)).upnp).toMatchObject({ state: "online", address: "203.0.113.9:25660" });
+    expect([...router.mappings.keys()]).toEqual(["TCP 25660"]);
+    // Bedrock players need their port for both protocols.
+    await ctx.database.db.update(serverTunnels).set({ bedrockPort: 19140 }).where(eq(serverTunnels.serverId, home));
+    await ctx.tunnels.upnp.follow(await ctx.servers.row(home));
+    expect([...router.mappings.keys()].sort()).toEqual(["TCP 19140", "TCP 25660", "UDP 19140"]);
+    expect((await upnp(false)).upnp.state).toBe("off");
+    expect(router.mappings.size).toBe(0);
+
+    router.mappings.set("TCP 25660", { client: "192.168.1.77", port: "25660", lease: "0", description: "CraftPanel 25660" });
+    expect((await upnp(true)).upnp).toMatchObject({ state: "error", message: expect.stringContaining("192.168.1.77") });
+    await upnp(false);
+    expect(router.mappings.size).toBe(1);
+    router.mappings.clear();
+  });
+
+  it("picks up the address e4mc writes to the log", async () => {
+    const mods = await addServer("Mods 2", 25651, "fabric");
+    expect((await view(mods)).e4mc).toMatchObject({ state: "off", installed: false });
+    expect((await view(id)).e4mc).toBeNull();
+    expect(e4mcDomain("[12:00:00] [quic/INFO]: Domain assigned: brave-fox.eu.e4mc.link")).toBe("brave-fox.eu.e4mc.link");
+    for (const said of ["[12:00:00] [Server thread/INFO]: <P> Domain assigned: x.e4mc.link", "[12:00:00] [Server thread/INFO]: <P> ]: Domain assigned: x.e4mc.link", "Domain assigned: evil.example.com"]) expect(e4mcDomain(said)).toBeNull();
+  });
+
+  it("shows Tailscale and says who can't have Bedrock players", async () => {
+    expect((await view(id)).tailscale).toMatchObject({ state: "running", ip: "100.64.0.5" });
+    expect((await view(id)).bedrock).toMatchObject({ unsupported: null, enabled: false });
+    expect((await call(owner, "PUT", `/api/servers/${id}/tunnels/playit-bedrock`, { enabled: true })).statusCode).toBe(409);
+  });
+
   it("unlinking closes every tunnel and deletes the key", async () => {
     expect((await call(owner, "DELETE", "/api/tunnels/playit/link")).statusCode).toBe(204);
     expect((await view(id)).playit).toMatchObject({ state: "off", exists: false, account: { linked: false, agent: { state: "off" } } });
-    await expect(fs.stat(path.join(root, "tunnels", "playit.toml"))).rejects.toThrow();
+    await expect(fs.stat(path.join(root, "tunnels", "private", "playit"))).rejects.toThrow();
+  });
+});
+
+describe("tunnels in the runtime", () => {
+  it("stay open for the next dashboard, which picks them up unless nobody wants them", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cp-supervisor-"));
+    const runtime = new TunnelHost(dir, { spawn: ((_c: string, _a: string[], opts: object) => spawn(process.execPath, ["-e", `console.log("address here"); setInterval(() => {}, 1000)`], opts)) as unknown as typeof spawn });
+    const agent = { tunnelRunner: runtime } as unknown as RuntimeAgent;
+    const dashboard = () => { const lines: string[] = []; return { sup: new TunnelSupervisor(agent, dir), lines, handler: { line: (l: { text: string }) => void lines.push(l.text), exit: () => undefined } }; };
+    try {
+      const first = dashboard();
+      expect(first.sup.persistent).toBe(true);
+      await first.sup.run("pinggy-1", "k", { program: "ssh", args: [], keep: ["address"] }, first.handler);
+      await vi.waitFor(() => expect(first.lines).toEqual(["address here"]));
+      await first.sup.stop(false);
+      const next = dashboard();
+      expect(next.sup.ids()).toEqual(["pinggy-1"]);
+      expect(next.sup.adopt("pinggy-1", "other settings", next.handler)).toBe(false);
+      expect(next.sup.adopt("pinggy-1", "k", next.handler)).toBe(true);
+      expect(next.lines).toEqual(["address here"]);
+      await next.sup.closeUnclaimed();
+      expect(next.sup.ids()).toEqual(["pinggy-1"]);
+      await dashboard().sup.closeUnclaimed();
+      expect(runtime.list().filter((t) => t.running)).toEqual([]);
+    } finally {
+      await runtime.shutdown();
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
 });

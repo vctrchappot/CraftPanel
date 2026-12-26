@@ -22,7 +22,7 @@ import type { ProxyService } from "./services/proxy";
 import type { NotificationService } from "./services/notifications";
 import type { MapService } from "./services/map";
 import type { AssistantService } from "./services/assistant/service";
-import type { TunnelService } from "./services/tunnels";
+import type { TunnelService } from "./services/tunnels/index";
 import type { SetupRestoreService } from "./services/setup-restore";
 
 export interface AppContext {

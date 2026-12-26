@@ -11,7 +11,6 @@ const CONFIG = ".craftpanel-proxy.json";
 /** Velocity's modern-forwarding secret; backends get the same value. Never logged. */
 const SECRET = "forwarding.secret";
 export const FABRIC_PROXY_LITE = "8dI2tmqs";
-const FABRIC_API = "P7dR8mSH";
 const PAPER_GLOBAL = "config/paper-global.yml";
 const FABRIC_PROXY_CONFIG = "config/FabricProxy-Lite.toml";
 
@@ -184,7 +183,7 @@ export class ProxyService {
     if (r.software === "paper" || r.software === "purpur") {
       changed = (await this.editText(sb, PAPER_GLOBAL, (t) => paperVelocityConfig(t, { secret, onlineMode: config.onlineMode }))) || changed;
     } else if (r.software === "fabric") {
-      if (actor) changed = (await this.ensureFabricProxy(r, actor)) || changed;
+      if (actor) changed = (await this.game.ensureAddon(r, { project: FABRIC_PROXY_LITE, match: /fabricproxy-lite/i }, actor)) || changed;
       changed = (await this.editText(sb, FABRIC_PROXY_CONFIG, (t) => fabricProxyLiteConfig(t, { secret, onlineMode: config.onlineMode }))) || changed;
     }
     if (actor && config.localOnly && r.bindAddress !== "127.0.0.1") {
@@ -214,23 +213,6 @@ export class ProxyService {
     }
     if (changed && this.servers.agent.isRunning(r.id)) this.servers.restartRequired.add(r.id);
     await this.activity.event(r.id, "proxy.removed", "Removed from the proxy; players connect to this server directly again", { actor: actor ?? SYSTEM_ACTOR });
-  }
-
-  private async ensureFabricProxy(r: ServerRow, actor: Actor): Promise<boolean> {
-    const plugins = await this.game.plugins(r);
-    const existing = plugins.find((p) => /fabricproxy-lite/i.test(`${p.main ?? ""} ${p.file}`));
-    if (existing?.enabled) return false;
-    if (existing && !existing.enabled) {
-      await this.game.togglePlugin(r, existing.file, true, actor);
-      return true;
-    }
-    const res = await this.game.installFromModrinth(r, FABRIC_PROXY_LITE, undefined, actor);
-    if (res.requiredDependencies.includes(FABRIC_API)) {
-      const fab = plugins.find((p) => /fabric api/i.test(p.name ?? "") || p.main === "fabric-api");
-      if (fab && !fab.enabled) await this.game.togglePlugin(r, fab.file, true, actor);
-      else if (!fab) await this.game.installFromModrinth(r, FABRIC_API, undefined, actor);
-    }
-    return true;
   }
 
   private async editProperties(sb: ServerSandbox, fn: (doc: PropertiesDocument) => void): Promise<boolean> {

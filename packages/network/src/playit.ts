@@ -37,6 +37,9 @@ export class PlayitError extends Error {
   }
 }
 
+/** Bedrock Edition connects over NetherNet: signaling over TCP and the game over UDP, on the same port. */
+export type PlayitTunnelType = "minecraft-java" | "nethernet-with-signaling";
+
 export interface PlayitTunnel {
   id: string;
   address: string | null;
@@ -109,9 +112,9 @@ export class PlayitApi {
     });
   }
 
-  async createTunnel(t: { name: string; localIp: string; localPort: number }): Promise<string> {
+  async createTunnel(t: { name: string; type: PlayitTunnelType; localIp: string; localPort: number }): Promise<string> {
     const made = await this.call<{ id: string }>("/v1/tunnels/create", {
-      ports: { type: "tunnel-type", details: "minecraft-java" },
+      ports: { type: "tunnel-type", details: t.type },
       origin: { type: "agent", data: { agent_id: null, config: localConfig(t) } },
       enabled: true,
       alloc: null,
@@ -123,6 +126,11 @@ export class PlayitApi {
 
   async moveTunnel(id: string, target: { localIp: string; localPort: number }): Promise<void> {
     await this.call("/v1/tunnels/config", { tunnel_id: id, new_agent_id: null, new_config: localConfig(target) });
+  }
+
+  /** Whether the agent puts a PROXY protocol header with the player's address in front of each connection. */
+  async setProxyProtocol(id: string, enabled: boolean): Promise<void> {
+    await this.call("/tunnels/proxy/set", { tunnel_id: id, proxy_protocol: enabled ? "proxy-protocol-v2" : null });
   }
 
   async enableTunnel(id: string, enabled: boolean): Promise<void> {

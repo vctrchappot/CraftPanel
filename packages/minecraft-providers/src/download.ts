@@ -40,6 +40,7 @@ const TRUSTED_HOSTS = [
   "cdn.modrinth.com",
   "hangar.papermc.io",
   "hangarcdn.papermc.io",
+  "download.geysermc.org",
   // Allowed by the .mrpack format for modpack files (always checked against a SHA-512).
   "raw.githubusercontent.com",
   "gitlab.com",

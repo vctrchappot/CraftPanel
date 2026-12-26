@@ -140,7 +140,7 @@ async function main() {
     ctx.schedules.stop();
     ctx.notifications.stop();
     ctx.maps.stop();
-    ctx.tunnels.stop();
+    await ctx.tunnels.stop();
     await ctx.rules.stop();
     await ctx.monitoring.stop();
     ctx.updates.stop();

@@ -1,14 +1,17 @@
 import { z } from "zod";
 
 /**
- * Reaching a server from the internet without port forwarding. A tunnel only ever carries one server's Minecraft
- * port, never the dashboard.
+ * Reaching a server from the internet. Every way carries one server's Minecraft port, never the dashboard.
  *
  * - playit: permanent address through playit.gg; CraftPanel runs its agent and creates the tunnel.
  * - pinggy: a temporary address over SSH, no account, closed after an hour.
- * - manual: an address from a service the person runs themselves (ngrok, frp, a VPS); CraftPanel only shows it.
+ * - ngrok: ngrok's SSH gateway, with an ngrok account.
+ * - vps: a relay on the person's own server, over SSH.
+ * - upnp: CraftPanel asks the home router to forward the port.
+ * - e4mc: a Fabric/NeoForge mod that brings its own address.
+ * - manual: an address from something the person runs themselves; CraftPanel only shows it.
  */
-export type TunnelProviderId = "playit" | "pinggy" | "manual";
+export type TunnelProviderId = "playit" | "pinggy" | "ngrok" | "vps" | "upnp" | "e4mc" | "manual";
 
 /** off, being set up, reachable, or not working (with a message). */
 export type TunnelState = "off" | "starting" | "online" | "error";
@@ -35,10 +38,41 @@ export interface PlayitAccount {
   notices: { message: string; url: string | null }[];
 }
 
+/** The own relay server, set up once for the whole panel. */
+export interface VpsSettings {
+  host: string;
+  sshPort: number;
+  user: string;
+  /** Name players use instead of the host, or "". */
+  address: string;
+}
+
 export interface ServerTunnels {
   playit: TunnelStatus & { account: PlayitAccount; exists: boolean };
   pinggy: TunnelStatus & { expiresAt: number | null };
+  ngrok: TunnelStatus;
+  vps: TunnelStatus & { port: number; config: VpsSettings | null };
+  upnp: TunnelStatus;
+  /** Tailscale on this computer; null when it isn't installed. */
+  tailscale: { state: "running" | "stopped" | "login" | "starting"; ip: string | null; name: string | null; devices: number; online: number } | null;
+  /** null: not a Fabric or NeoForge server. */
+  e4mc: (TunnelStatus & { installed: boolean }) | null;
+  bedrock: {
+    /** Why Bedrock players can't join this server, or null. */
+    unsupported: string | null;
+    enabled: boolean;
+    /** Geyser is installed or removed with the next start. */
+    restart: boolean;
+    port: number | null;
+    playit: TunnelStatus & { exists: boolean };
+  };
+  /** Players' real addresses through playit.gg and Pinggy. */
+  realIps: { unsupported: string | null; enabled: boolean; /** Takes effect with the next start. */ restart: boolean };
   manual: { address: string | null };
+  /** For ngrok and the own server: CraftPanel's public key and the commands that let it in. */
+  ssh: { publicKey: string; vpsSetup: string };
+  /** Tunnels run in the runtime service and stay open while the dashboard restarts. */
+  persistent: boolean;
   /** Where tunnels send players on this machine, for commands in the guides. */
   target: { host: string; port: number };
   /** Set when the server sits behind a Velocity proxy: the tunnel belongs on the proxy. */
@@ -55,6 +89,18 @@ export interface PublicAddress {
 }
 
 export const tunnelToggleSchema = z.object({ enabled: z.boolean() });
+export const vpsToggleSchema = z.object({ enabled: z.boolean(), port: z.number().int().min(1024).max(65535).optional() });
+
+const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$/;
+const IPV6 = /^[0-9a-fA-F:]*:[0-9a-fA-F:.]*$/;
+const host = z.string().trim().max(253).refine((s) => HOST.test(s) || IPV6.test(s), "Enter a host name or an IP address");
+
+export const vpsSettingsSchema = z.object({
+  host,
+  sshPort: z.number().int().min(1).max(65535).default(22),
+  user: z.string().trim().regex(/^[a-z_][a-z0-9_-]{0,31}$/, "Enter a Linux user name").default("craftpanel-tunnel"),
+  address: z.union([z.literal(""), host]).default(""),
+});
 
 /** host, host:port or [ipv6]:port as typed into Minecraft; "" removes it. */
 export const publicAddressSchema = z.object({
@@ -62,7 +108,7 @@ export const publicAddressSchema = z.object({
     .string()
     .trim()
     .max(260)
-    // ngrok and Pinggy print tcp://host:port; Minecraft wants it without the scheme.
+    // Tunnel programs print tcp://host:port; Minecraft wants it without the scheme.
     .transform((s) => s.replace(/^tcp:\/\//i, "").replace(/\/$/, ""))
     .refine((s) => {
       if (!s) return true;
