@@ -25,11 +25,12 @@ import { NotificationService } from "./services/notifications";
 import { runtimeAccess } from "./services/runtime-access";
 import { AssistantService } from "./services/assistant/service";
 import { MapService } from "./services/map";
+import { TunnelService, type TunnelOverrides } from "./services/tunnels";
 import { SetupRestoreService } from "./services/setup-restore";
 import { recoverSetupRestores } from "./setup-restore-transaction";
 
 /** Wire up persistence, runtime and services. Does not start listening. */
-export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch } = {}): Promise<AppContext> {
+export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch; tunnels?: TunnelOverrides } = {}): Promise<AppContext> {
   const L = config.layout;
   for (const dir of [L.root, L.servers, L.backups, L.java, L.cache, L.logs, L.tmp]) await fsp.mkdir(dir, { recursive: true });
   await recoverSetupRestores(L);
@@ -60,6 +61,7 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const pregen = new PregenService(servers, game);
   const maps = new MapService(servers, game, settings, activity);
   const proxies = new ProxyService(servers, game, activity);
+  const tunnels = new TunnelService({ db, servers, proxies, settings, activity, dir: path.join(L.root, "tunnels"), ...opts.tunnels });
   const notifications = new NotificationService(settings, updates);
   const monitoring = new MonitoringService(db, servers, L.root);
   const rules = new RuleService(db, servers, backups, maps, notifications, activity, monitoring);
@@ -76,7 +78,7 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
     await fsp.writeFile(tokenFile, setupToken + "\n", { mode: 0o600 });
   } else await fsp.rm(tokenFile, { force: true });
 
-  const ctx = { config, database, agent, hub, sessions, activity, servers, backups, appBackups, schedules, rules, monitoring, jobs, game, pregen, maps, proxies, settings, updates, notifications, java, assistant, setupToken } as AppContext;
+  const ctx = { config, database, agent, hub, sessions, activity, servers, backups, appBackups, schedules, rules, monitoring, jobs, game, pregen, maps, proxies, tunnels, settings, updates, notifications, java, assistant, setupToken } as AppContext;
   ctx.setup = new SetupRestoreService(ctx, opts.migrationsFolder);
   return ctx;
 }

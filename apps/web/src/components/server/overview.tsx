@@ -85,6 +85,15 @@ export function OverviewTab({ server: s, stream }: { server: ServerDetail; strea
         <div className="space-y-10">
           <Section title="Connect">
             <Panel className="divide-y divide-border text-[13px]">
+              {ov.data?.addresses.public?.map((a) => (
+                <div key={a.address} className="flex items-center justify-between gap-2 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-muted-foreground">{a.label}</p>
+                    <p className="break-all font-mono">{a.address}</p>
+                  </div>
+                  <CopyButton value={a.address} />
+                </div>
+              ))}
               {ov.data && connectEntries(ov.data.addresses).map((a) => (
                 <div key={a.address} className="flex items-center justify-between gap-2 px-4 py-3">
                   <div className="min-w-0">
@@ -105,7 +114,7 @@ export function OverviewTab({ server: s, stream }: { server: ServerDetail; strea
               )}
               <div className="px-4 py-3">
                 <Link href={`/server/?id=${s.id}&tab=network`} className="text-muted-foreground hover:text-foreground">
-                  Internet access & diagnostics →
+                  Play over the internet & diagnostics →
                 </Link>
               </div>
             </Panel>

@@ -29,6 +29,7 @@ The PowerShell command runs as the sandbox's administrator in the checkout, with
 | Scenario | Args | What it checks |
 |---|---|---|
 | `live-map.mjs` | `[mcVersion] [mcPort] [--browser]` | Activate BlueMap on Paper, automatic setup/start and delayed page visibility, real protected viewer/assets, 2D settings, hidden dimensions and players, pause/resume, public password access. Optional Chromium check starts the actual WebGL viewer. `CP_MAP_SERVER` reuses a throwaway server fixture. |
+| `tunnels.mjs` | `[mcVersion] [mcPort]` | Internet tunnels: a real Paper server answers a server list ping through a temporary Pinggy address, which is dead after closing; playit.gg accepts a claim code. `LINK_PLAYIT=1` waits for you to approve the link and pings through playit.gg too. |
 | `assistant.mjs` | `[mcPort] [modelPort]` | AI assistant on Paper with a scripted OpenAI-compatible model on localhost: status read without approval, an approved `list` returns the real console answer, an approved whitelist change, a declined ban, audit entries as "owner (AI assistant)". `KEEP_OPEN=<file>` keeps the instance up for a browser look. |
 | `software-switch.mjs` | – | A block placed in Paper's Nether survives Paper → Vanilla → Fabric → Paper; downgrade guard. |
 | `info-card.mjs` | `<phase> <state-file> <tools-dir> [mcVersion] [mcPort]` | `/craftpanel` card with a real player (mineflayer): current version and software, read from the running game; two phases around a dashboard-only restart. |

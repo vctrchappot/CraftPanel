@@ -89,7 +89,7 @@ export class ProxyService {
   }
 
   /** The proxy (if any) that lists this server as a backend. */
-  private async proxyOf(serverId: string): Promise<{ proxy: ServerRow; config: ProxyConfig } | null> {
+  async proxyOf(serverId: string): Promise<{ proxy: ServerRow; config: ProxyConfig } | null> {
     for (const r of await this.servers.rows()) {
       if (!SOFTWARE_INFO[r.software].proxy) continue;
       const config = await this.config(r);

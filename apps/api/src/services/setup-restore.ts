@@ -88,6 +88,7 @@ export class SetupRestoreService {
       ctx.schedules.stop();
       ctx.notifications.stop();
       ctx.maps.stop();
+      ctx.tunnels.stop();
       await ctx.rules.stop();
       await ctx.monitoring.stop();
       // No other setup request can run while this reservation is held.
@@ -125,6 +126,7 @@ export class SetupRestoreService {
         this.activating = false;
         ctx.notifications.start();
         ctx.maps.start();
+        await ctx.tunnels.start().catch((error) => result.notes.push(`Tunnels could not start: ${error.message}`));
         await ctx.rules.start().catch((error) => result.notes.push(`Automation could not start: ${error.message}`));
         ctx.monitoring.start();
       }

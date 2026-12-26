@@ -6,6 +6,9 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Added
+- Play over the internet without port forwarding: the Network tab now offers six ways to let friends join, each with complete step-by-step instructions. [playit.gg](https://playit.gg) is built in: link an account once with a confirmation in the browser, then turn the tunnel on per server; CraftPanel downloads the agent (checksum-verified), creates the tunnel, keeps it running and follows port changes. A temporary link through [Pinggy](https://pinggy.io) opens with one click, without an account, for 60 minutes. Port forwarding, Tailscale, ngrok and an own VPS come as guides with ready-to-copy commands. Open tunnel addresses appear on the server's Connect card. API: `GET /api/servers/:id/tunnels`, `PUT`/`DELETE /api/servers/:id/tunnels/playit`, `PUT /api/servers/:id/tunnels/pinggy` and `/manual`, `POST`/`DELETE /api/tunnels/playit/link`, and `addresses.public` in the server's network and overview data.
+
 ## 1.3.0 – 2026-11-28
 
 ### Added

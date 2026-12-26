@@ -22,6 +22,7 @@ import type { ProxyService } from "./services/proxy";
 import type { NotificationService } from "./services/notifications";
 import type { MapService } from "./services/map";
 import type { AssistantService } from "./services/assistant/service";
+import type { TunnelService } from "./services/tunnels";
 import type { SetupRestoreService } from "./services/setup-restore";
 
 export interface AppContext {
@@ -42,6 +43,7 @@ export interface AppContext {
   pregen: PregenService;
   maps: MapService;
   proxies: ProxyService;
+  tunnels: TunnelService;
   settings: SettingsService;
   updates: UpdateService;
   notifications: NotificationService;

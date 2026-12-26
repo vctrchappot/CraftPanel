@@ -17,6 +17,7 @@ const EVENT_CATEGORY: Record<string, NotificationCategory> = {
   "rule.failed": "schedule",
   "server.wake_failed": "server",
   "ddns.failed": "schedule",
+  "tunnel.failed": "server",
   "craftpanel.updated": "update",
   "craftpanel.update_failed": "update",
 };
@@ -34,6 +35,7 @@ const TITLES: Record<string, string> = {
   "rule.failed": "Rule failed",
   "server.wake_failed": "Sleeping server could not wake up",
   "ddns.failed": "Dynamic DNS update failed",
+  "tunnel.failed": "Internet tunnel failed",
   "craftpanel.updated": "CraftPanel updated",
   "craftpanel.update_failed": "CraftPanel update failed",
 };

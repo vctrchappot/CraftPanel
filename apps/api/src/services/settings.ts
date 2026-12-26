@@ -25,6 +25,8 @@ export interface AppSettings {
   ddnsDomain: string;
   ddnsToken: string;
   publicIp: string | null;
+  /** Agent key of the linked playit.gg account ("" = not linked). Never sent to the browser. */
+  playitSecret: string;
   /** Ship the `/trigger craftpanel` info datapack to managed worlds. */
   infoCommand: boolean;
   /** Which client addresses may use the dashboard (only matters when it listens beyond loopback). */
@@ -56,6 +58,7 @@ const DEFAULTS: AppSettings = {
   ddnsDomain: "",
   ddnsToken: "",
   publicIp: null,
+  playitSecret: "",
   infoCommand: true,
   dashboardAccess: "private",
   allowedNetworks: [],
@@ -110,6 +113,7 @@ export class SettingsService {
     return {
       ...s,
       ddnsToken: s.ddnsToken ? REDACTED : "",
+      playitSecret: s.playitSecret ? REDACTED : "",
       // The webhook URL is itself the credential.
       notifyDiscordWebhook: s.notifyDiscordWebhook ? REDACTED : "",
       notifyEmail: { ...s.notifyEmail, password: s.notifyEmail.password ? REDACTED : "" },

@@ -2,13 +2,14 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Globe, Home, Info, Radar, ShieldCheck, XCircle } from "lucide-react";
-import { Button, Callout, ChoiceCard, Field, Input, NativeSelect, Panel, Section, Skeleton } from "@craftpanel/ui";
+import { AlertTriangle, CheckCircle2, Globe, Home, Info, Radar, XCircle } from "lucide-react";
+import { Button, ChoiceCard, Field, Input, NativeSelect, Panel, Section, Skeleton } from "@craftpanel/ui";
 import type { NetworkAddressKind, ServerDetail } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { connectEntries, type ConnectionAddresses } from "@/lib/network";
 import { useAction } from "@/lib/queries";
+import { InternetAccess } from "./tunnels";
 import { CopyButton } from "./workspace";
 
 interface NetworkInfo {
@@ -46,10 +47,13 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
   const forwardTarget = n.lan.find((a) => a.kind === "lan")?.address;
 
   return (
-    <div className="grid gap-10 lg:grid-cols-2">
-      <div className="space-y-10">
+    <div className="space-y-10">
+      <div className="grid gap-10 lg:grid-cols-2 [&>*]:min-w-0">
         <Section title="How players connect">
           <Panel className="divide-y divide-border text-[13px]">
+            {n.addresses.public?.map((a) => (
+              <AddressRow key={a.address} label={a.label} value={a.address} />
+            ))}
             {connectEntries(n.addresses).map((a) => (
               <AddressRow key={a.address} label={a.label} value={a.address} />
             ))}
@@ -60,6 +64,31 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
           <p className="text-xs text-muted-foreground">In Minecraft: Multiplayer → Add Server → enter the address.</p>
         </Section>
 
+        <Section title="Diagnostics" description="Checks run on this machine. Looking up your public IP contacts api.ipify.org.">
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(false)} loading={diagnose.isPending && diagnose.variables === false}>
+              <Radar /> Run local checks
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(true)} loading={diagnose.isPending && diagnose.variables === true}>
+              <Globe /> Check public IP & CGNAT
+            </Button>
+          </div>
+          {diag && (
+            <Panel className="divide-y divide-border">
+              {diag.findings.map((f, i) => (
+                <div key={i} className="flex gap-3 px-4 py-3 text-[13px]">
+                  {f.level === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : f.level === "error" ? <XCircle className="size-4 shrink-0 text-destructive" /> : f.level === "warn" ? <AlertTriangle className="size-4 shrink-0 text-warning" /> : <Info className="size-4 shrink-0 text-muted-foreground" />}
+                  <p>{f.message}</p>
+                </div>
+              ))}
+            </Panel>
+          )}
+        </Section>
+      </div>
+
+      {canManage && <InternetAccess server={s} port={n.port} forwardTarget={forwardTarget ?? null} vpnAddress={n.lan.find((a) => a.kind === "vpn")?.address ?? null} />}
+
+      <div className="grid gap-10 lg:grid-cols-2 [&>*]:min-w-0">
         {canManage && (
           <Section title="Settings" description="Changes apply after a restart.">
             <div role="group" aria-label="Who can join" className="grid grid-cols-2 gap-2">
@@ -91,10 +120,6 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
             </Button>
           </Section>
         )}
-      </div>
-
-      <div className="space-y-10">
-        {form.mode === "lan" ? (
           <Section title="Local network checklist">
             <ol className="list-decimal space-y-2 pl-5 text-[13px] text-muted-foreground">
               <li>Players must be on the same Wi-Fi/LAN as this computer.</li>
@@ -104,42 +129,6 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
               <li>Guest or isolated Wi-Fi networks usually block connections between devices.</li>
             </ol>
           </Section>
-        ) : (
-          <Section title="Internet access guide">
-            <ol className="list-decimal space-y-2 pl-5 text-[13px] text-muted-foreground">
-              <li>Give this computer a fixed LAN address ({forwardTarget ?? "see above"}) in your router&apos;s DHCP settings.</li>
-              <li>
-                Create a port forwarding rule: external TCP port {n.port} → {forwardTarget ?? "this computer"}:{n.port}. CraftPanel does not change router settings automatically.
-              </li>
-              <li>Allow TCP port {n.port} in this computer&apos;s firewall.</li>
-              <li>Share your public address (or a DDNS name, configurable in Settings) with players.</li>
-            </ol>
-            <Callout icon={<ShieldCheck />} title="Only the game port is exposed">
-              Forward only the Minecraft port. The CraftPanel dashboard should never be forwarded to the internet; use a VPN or a private network for remote administration.
-            </Callout>
-          </Section>
-        )}
-
-        <Section title="Diagnostics" description="Checks run on this machine. Looking up your public IP contacts api.ipify.org.">
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(false)} loading={diagnose.isPending && diagnose.variables === false}>
-              <Radar /> Run local checks
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(true)} loading={diagnose.isPending && diagnose.variables === true}>
-              <Globe /> Check public IP & CGNAT
-            </Button>
-          </div>
-          {diag && (
-            <Panel className="divide-y divide-border">
-              {diag.findings.map((f, i) => (
-                <div key={i} className="flex gap-3 px-4 py-3 text-[13px]">
-                  {f.level === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : f.level === "error" ? <XCircle className="size-4 shrink-0 text-destructive" /> : f.level === "warn" ? <AlertTriangle className="size-4 shrink-0 text-warning" /> : <Info className="size-4 shrink-0 text-muted-foreground" />}
-                  <p>{f.message}</p>
-                </div>
-              ))}
-            </Panel>
-          )}
-        </Section>
       </div>
     </div>
   );
@@ -150,7 +139,7 @@ function AddressRow({ label, value }: { label: string; value: string }) {
     <div className="flex items-center justify-between gap-2 px-4 py-3">
       <div className="min-w-0">
         <p className="text-xs text-muted-foreground">{label}</p>
-        <p className="truncate font-mono">{value}</p>
+        <p className="break-all font-mono">{value}</p>
       </div>
       <CopyButton value={value} />
     </div>

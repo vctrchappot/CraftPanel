@@ -314,7 +314,7 @@ export async function diagnoseWan(opts: { port: number; running: boolean; public
 
   if (natLikely) findings.push({ level: "info", message: "This machine is behind a router (private address). Forward TCP port " + opts.port + " on the router to " + (realLan[0]?.address ?? "this machine") + "." });
   if (cgnatInterface || cgnatPublic)
-    findings.push({ level: "warn", message: "Carrier-grade NAT (100.64.0.0/10) detected. Port forwarding will likely not work; ask your ISP for a public IPv4 address or use a tunnel provider." });
+    findings.push({ level: "warn", message: "Carrier-grade NAT (100.64.0.0/10) detected. Port forwarding will likely not work; ask your ISP for a public IPv4 address or use a tunnel (Play without port forwarding, on this page)." });
   if (opts.publicIp && !cgnatPublic)
     findings.push({ level: "info", message: `Your public address is ${opts.publicIp}. Players outside your network connect to ${opts.publicIp}${opts.port === 25565 ? "" : ":" + opts.port}.` });
   if (!opts.publicIp) findings.push({ level: "info", message: "Public IP not checked. Run the check to look it up (contacts api.ipify.org)." });
@@ -352,16 +352,7 @@ export const duckDns: DdnsProvider = {
 
 export const DDNS_PROVIDERS: Record<string, DdnsProvider> = { duckdns: duckDns };
 
-// ---- Tunnels (future) ----------------------------------------------------
+// ---- Tunnels -------------------------------------------------------------
 
-/**
- * A tunnel exposes a local game port through a third-party relay (for users
- * behind CGNAT). No provider ships yet; implementations must never expose
- * the CraftPanel dashboard, only the Minecraft port.
- */
-export interface TunnelProvider {
-  id: string;
-  label: string;
-  start(opts: { localPort: number }): Promise<{ publicAddress: string }>;
-  stop(): Promise<void>;
-}
+export * from "./playit";
+export * from "./pinggy";

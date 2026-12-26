@@ -254,7 +254,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
       disk,
       latestBackup: backupList.find((b) => b.status === "completed") ?? null,
       events,
-      addresses: connectionAddresses(r.port, r.bindAddress),
+      addresses: { ...connectionAddresses(r.port, r.bindAddress), public: await ctx.tunnels.publicAddresses(r.id) },
       busy: servers.busy(r.id),
     };
   });
@@ -624,7 +624,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
       port: r.port,
       bindAddress: r.bindAddress,
       lan: lanAddresses(),
-      addresses: connectionAddresses(r.port, r.bindAddress),
+      addresses: { ...connectionAddresses(r.port, r.bindAddress), public: await ctx.tunnels.publicAddresses(r.id) },
       publicIp: settings.publicIp,
       ddnsDomain: settings.ddnsProvider !== "none" ? settings.ddnsDomain : null,
       running: servers.agent.isRunning(r.id),

@@ -79,6 +79,7 @@ const BY_PREFIX: Record<string, EventIcon> = {
   proxy: "proxy",
   schedule: "schedule",
   ddns: "network",
+  tunnel: "network",
   craftpanel: "update",
   java: "java",
 };

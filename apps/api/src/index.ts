@@ -106,6 +106,7 @@ async function main() {
   await ctx.updates.recordStartup(async (kind, message, level) => void (await ctx.activity.event(null, kind, message, { level }))).catch(() => undefined);
   ctx.notifications.start();
   ctx.maps.start();
+  await ctx.tunnels.start().catch((err) => app.log.warn(`Tunnels could not start: ${(err as Error).message}`));
   await ctx.rules.start();
   ctx.monitoring.start();
   const housekeeping = setInterval(() => {
@@ -139,6 +140,7 @@ async function main() {
     ctx.schedules.stop();
     ctx.notifications.stop();
     ctx.maps.stop();
+    ctx.tunnels.stop();
     await ctx.rules.stop();
     await ctx.monitoring.stop();
     ctx.updates.stop();

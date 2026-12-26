@@ -68,6 +68,8 @@ export class ServerService {
     /** Runs first in every start, before the port is checked (a sleeping server's wake listener lets go of it here). */
     prepareStart: [] as ((id: string) => Promise<void>)[],
     deleted: [] as ((id: string) => Promise<void>)[],
+    /** Port or bind address changed. */
+    addressChanged: [] as ((row: ServerRow) => Promise<void>)[],
   };
 
   constructor(
@@ -712,7 +714,11 @@ export class ServerService {
     if (this.agent.isRunning(id) && limitKeys.some((k) => patch[k] !== undefined && patch[k] !== row[k])) {
       await this.agent.setLimits(id, effectiveLimits({ ...merged, memoryMb: row.memoryMb }));
     }
-    if (patch.port !== undefined || patch.bindAddress !== undefined) await this.syncManagedProperties(await this.row(id));
+    if (patch.port !== undefined || patch.bindAddress !== undefined) {
+      const moved = await this.row(id);
+      await this.syncManagedProperties(moved);
+      for (const hook of this.hooks.addressChanged) await hook(moved).catch(() => undefined);
+    }
     await this.activity.audit(actor, "server.update", id, patch as Record<string, unknown>);
     return this.row(id);
   }

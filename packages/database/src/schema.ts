@@ -93,6 +93,18 @@ export const servers = sqliteTable("servers", {
   updatedAt: integer("updated_at").notNull(),
 });
 
+/** How a server is reached from the internet without port forwarding (apps/api/src/services/tunnels.ts). */
+export const serverTunnels = sqliteTable("server_tunnels", {
+  serverId: text("server_id").primaryKey().references(() => servers.id, { onDelete: "cascade" }),
+  /** The tunnel's id on playit.gg; kept while it is switched off, so the address stays the same. */
+  playitTunnelId: text("playit_tunnel_id"),
+  playitEnabled: integer("playit_enabled", { mode: "boolean" }).notNull().default(false),
+  /** Last address playit.gg reported. */
+  playitAddress: text("playit_address"),
+  /** Address of a tunnel the person runs themselves (ngrok, frp, a VPS …), only shown to players. */
+  manualAddress: text("manual_address"),
+});
+
 export const events = sqliteTable(
   "events",
   {
