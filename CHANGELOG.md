@@ -6,6 +6,13 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Upgrading
+- Sign in again once after the update.
+- The runtime service changes, so the update asks for a maintenance approval and restarts running servers. On Linux, updating also renews the systemd units.
+- Scripts that use the API: send the `csrfToken` from the sign-in as `X-CSRF-Token` with every request, not only with changes.
+- Symbolic links inside a server's folder are no longer followed, and backups leave them out. If you linked a world or `plugins` folder elsewhere, move the files into the server's folder, or the whole server to the other disk.
+- Minecraft servers get only common environment variables (such as `PATH`, `LANG`, `TZ`, `JAVA_HOME` and proxy settings). Put other settings for plugins into their config files or into the server's Java arguments.
+
 ### Added
 - Play over the internet: the Network tab offers a choice of ways to let friends join, each with complete step-by-step instructions, and CraftPanel runs them itself:
   - [playit.gg](https://playit.gg): link an account once with a confirmation in the browser, then turn the tunnel on per server. CraftPanel downloads the agent (checksum-verified), creates the tunnel, keeps it running and follows port changes.
@@ -26,6 +33,20 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ### Fixed
 - The dashboard no longer causes 404 errors in the browser console when it preloads pages.
+
+### Security
+This release fixes several vulnerabilities, some of them serious; please update soon. Most of them needed a malicious plugin or mod, or an account with limited rights.
+- A plugin or mod can no longer use symbolic links in its server's folder to make CraftPanel read or change files elsewhere: through the file manager, backups, restores, world transfers, plugin installs, the live map, or (on Linux service installs) the runtime service.
+- Settings of the live map and of Velocity proxies, including the forwarding secret, are kept in CraftPanel's database instead of files a plugin could change.
+- The session cookie alone no longer gives access to the dashboard, because browsers also send it to other programs on the same machine. Sign-in slows down after repeated wrong passwords for an account, the required second factor also applies to roles on single servers, and signing out clears what the browser stored.
+- Passwords and secrets in `server.properties`, players' IP addresses in the console and logs, and the servers behind a proxy are shown only to users who may manage them.
+- Only owners can choose a Java that isn't one of the detected runtimes, and it can't lie in CraftPanel's data or a server's folder.
+- First-run setup on a computer-only install can't be reached by websites any more.
+- Server software and plugins can't slow CraftPanel down with crafted files, log lines or connections, and players can't imitate answers the console waits for.
+- Minecraft servers no longer receive CraftPanel's environment variables. The dashboard and the runtime service check each other before they exchange anything.
+- The Linux installer no longer follows anything the service could have placed in its data folder; the systemd units are locked down further. New Windows installs protect the program folder from other local accounts.
+- The dashboard's pages have a strict content security policy. Dependencies with known vulnerabilities are updated.
+- Releases are signed by GitHub: `gh attestation verify craftpanel-vX.Y.Z.tar.gz --repo vctrchappot/CraftPanel`.
 
 ## 1.3.0 – 2026-11-28
 

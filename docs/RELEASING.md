@@ -125,7 +125,7 @@ Steps marked **owner** need the owner's explicit approval for this specific rele
    git push --follow-tags                   # owner's go-ahead required: this starts publication
    ```
    Don't push anything else to `main` until the release workflow has finished: a newer push cancels the CI run the release waits for.
-10. **Publish (automatic).** `release.yml`: `release.mjs check --tag` (tag matches the version, changelog section, newer than earlier releases of its line, commit on `main` or `release/x.y.x`), waits for the CI run of the tagged commit to pass, then typecheck, tests, build, `pack`, a smoke test of the archive, and `gh release create` with the changelog section and install instructions. Tags with `-rc.N` become pre-releases.
+10. **Publish (automatic).** `release.yml`: `release.mjs check --tag` (tag matches the version, changelog section, newer than earlier releases of its line, commit on `main` or `release/x.y.x`), waits for the CI run of the tagged commit to pass, then typecheck, tests, build, `pack`, a smoke test of the archive; a second job, the only one allowed to write, checks `SHA256SUMS`, signs the files' provenance (`gh attestation verify`) and runs `gh release create` with the changelog section and install instructions. Tags with `-rc.N` become pre-releases.
 11. **Verify the published release:**
     ```bash
     gh release view vX.Y.Z      # assets: craftpanel-vX.Y.Z.tar.gz, install.sh, install.ps1, release.json, SHA256SUMS

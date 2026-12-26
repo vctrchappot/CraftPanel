@@ -1,5 +1,14 @@
 # Implementation status
 
+## Security audit (2026-12-26)
+
+Every layer was reviewed (sign-in, roles, files, runtime and isolation, console and log parsing, installers, dependencies, CI) and the findings fixed; what it changed is described in [security](security/README.md), what remains under its "Known limitations".
+
+- 🧪 `apps/api/test/security.test.ts` (21 cases): cookie without token refused, signed download links, sign-in and code throttling, encoded paths, foreign host names during setup, secrets and player addresses per role, proxy backends per role, Java paths, second factor by server role, managed files, page policies. More cases in the backup, runtime, isolation, network and provider tests: links swapped in for files and folders, archives with links, handshake with a wrong peer, environment of a server, overlong console lines, slow patterns.
+- ✅ macOS, throwaway instances of the build with real servers: Paper with BlueMap (`live-map.mjs`, including the password form in the sandboxed viewer), world export and import (`world-transfer.mjs`), Velocity with a Paper backend (`velocity.mjs`), NeoForge install and start, moving to another data directory (`app-migration.mjs`), and every dashboard page under the new content security policy in Chromium without console errors.
+- Linux and Windows: `isolation.mjs` now also plants links as a compromised server would; results of the CI run are listed below once it finished.
+- 🟡 Not covered: the remaining file race on Windows and macOS (see limitations), an independent penetration test.
+
 ## History-based rules and notifications (2026-11-28)
 
 - Rules (Automation tab) now support history-based conditions (`tps-history`, `host-memory-history`, `host-cpu-history`) evaluated by `RuleService` against stored minute/hour buckets from `MonitoringService` over 1 h, 6 h, 24 h or 7 d lookback windows (`sharePercent`, requiring at least 3 known buckets in the window to avoid false alerts on fresh starts). Proxy servers reject `tps-history` alongside `low-tps`. The rule editor adds inputs for threshold, share percentage and window plus a new *"Alert on sustained lag"* template.
@@ -65,7 +74,7 @@
 - ✅ CI job `Linux upgrade` (`upgrade-isolation.mjs`, 8 checks on both architectures): the published `v1.0.0` archive (renamed for a throwaway instance by `installer-fixtures.mjs --previous`) with two Paper servers that run as the service account is updated with the current installer and release (`--allow-runtime-restart`). The upgrade creates the game accounts and leaves ownership alone; on their first start the old servers run under two different game accounts without capabilities, the server directory is `2770` with the game group, `level.dat` got the group and closed to others, the game account reads and writes the plugin file the old version wrote, the old world loads, the database, runtime token and the other server stay closed, the dashboard still writes and makes a backup.
 - ✅ Deployment checks in Remote access report the runtime, isolation and limits: 🧪 8 cases in `diagnostics.test.ts`, and checked on a real system by the upgrade scenario ("Every server runs under its own game account (4 available)…", "Resource limits are enforced (memory, cpu, pids)"). `doctor --json` has no runtime connection and doesn't report them.
 - Found by CI and fixed: an instance name over 32 characters made `groupadd` fail for its game accounts (`installer-fixtures.mjs` now refuses it); the CPU limit scenario asked the game to force-load 441 chunks, which it refuses above 256, so half a core was throttled only by chance (it now loads two 16 x 16 areas and checks the game accepted them).
-- Decision: `.craftpanel-map.json` stays in the server directory so backups carry the map's settings. It is validated on every read (port 8100–8199, settings schema, hash type), so a plugin can only change its own server's map.
+- Decision, reversed on 2026-12-26: `.craftpanel-map.json` used to stay in the server directory; map settings now live in the database, where a plugin can't change them.
 - 🟡 Not covered: a physical Raspberry Pi and Raspberry Pi OS or Debian (the runners are Ubuntu), a Pi kernel without the memory controller, a server directory outside the data directory, an out-of-memory stop caused by the game itself (the scenario squeezes the cgroup instead), upgrades with more servers than game accounts.
 
 ## Scoped CI and website checks (2026-11-15)

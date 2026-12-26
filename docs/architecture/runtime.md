@@ -8,7 +8,9 @@ contract over a Unix domain socket or Windows named pipe; it never spawns Minecr
 Start `node apps/api/dist/runtime.js` with the same `CRAFTPANEL_DATA_DIR` as the
 dashboard. It has no TCP listener. Unix uses `runtime/control.sock` in a mode-0700
 directory and a mode-0600 socket/token; Windows uses a data-directory-specific pipe
-and the same random token. The Windows installer must protect the data directory ACL.
+and the same random token. Neither side sends the token: both prove with an HMAC over fresh
+challenges that they know it, the runtime first, so a program that takes the socket's place learns
+nothing. The Windows installer must protect the data directory ACL.
 Processes with access to the service account or token have runtime control.
 
 For data paths beyond Unix socket limits, each process creates a short, owned symlink
@@ -74,17 +76,17 @@ read the panel database, secrets, the runtime token or another server's files. C
 - **Files.** Before every start the runtime stops leftover processes of the account, then walks the
   server directory: group = game group, directories `2770` (setgid, so new entries keep the group),
   files gain group read/write, nothing for others; owners stay, links are never followed.
-  `.craftpanel-map.json` (a password hash) stays private. Both services run with `UMask=0007`, so
+  Both services run with `UMask=0007`, so
   files either side creates later are shared through the group. The directory must carry the
   `.craftpanel` marker and must not contain the data or runtime directory.
 - **Private files.** Java writes temp files as `0600` (Minecraft saves `level.dat` and player data
   that way). The dashboard cannot read those, so it asks the runtime (`share`, a server id and an
   optional relative path) to add group access: before backups and world exports (with autosave
   off), before folder downloads, and once after `EACCES` in `ServerSandbox` reads and player
-  profiles. A game could race `share` by swapping an entry for a link (group changes never follow
-  links): `chmod` would then add group bits for a group the game is not in, or remove "other"
-  bits, on a file the runtime can write to, which `ProtectSystem=strict` limits to the data
-  directory. That can break access until the next start re-protects it, but grants nothing.
+  profiles. The runtime does this in a child process under the game account, without capabilities,
+  so a game that swaps an entry for a link meanwhile reaches only what it could change itself.
+- **Reuse.** When a server is forgotten, its files go back to the service account before its game
+  account can serve another server.
 - **Data directory.** Game accounts may traverse the data root, `servers/`, `runtimes/` and
   `runtimes/java/` (`o=x`, no listing); every other top-level entry and every server directory lose
   all "other" access. Java runtimes CraftPanel downloaded become world-readable. A server directory

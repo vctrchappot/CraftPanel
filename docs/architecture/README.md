@@ -39,11 +39,13 @@ Browser ──HTTP/WS──▶ Control API ──▶ RuntimeClient ──local I
 
 **Application backups and first-run restore.** A consistent database snapshot plus optional server files and earlier backup history can be exported as ZIP or a passphrase-encrypted archive. Fresh installations can upload and activate one through setup; offline import remains available. [Format, secrets and activation recovery](application-backups.md).
 
-**Velocity proxy.** A Velocity server is a server with `SOFTWARE_INFO.proxy`: no world, players, game rules or `server.properties`, so those services answer 409 and the dashboard hides the tabs. `ProxyService` keeps the backend list in `.craftpanel-proxy.json` and the forwarding secret in `forwarding.secret` in the proxy's directory. It plugs into `ServerService.hooks`: `created` writes the initial files, `beforeStart` rewrites `velocity.toml` before a proxy starts and, before a backend starts, sets `online-mode=false` plus Paper's `proxies.velocity` (or FabricProxy-Lite's config) with the secret. Saving the list on a running proxy sends `velocity reload`; backends pick up changes on their next start. The TOML/YAML edits are small line-based editors (`packages/config/src/proxy.ts`) that keep everything they don't own.
+**Velocity proxy.** A Velocity server is a server with `SOFTWARE_INFO.proxy`: no world, players, game rules or `server.properties`, so those services answer 409 and the dashboard hides the tabs. `ProxyService` keeps the backend list and the forwarding secret in the database and writes `forwarding.secret` into the proxy's directory (state from the older `.craftpanel-proxy.json` is imported once). It plugs into `ServerService.hooks`: `created` writes the initial files, `beforeStart` rewrites `velocity.toml` before a proxy starts and, before a backend starts, sets `online-mode=false` plus Paper's `proxies.velocity` (or FabricProxy-Lite's config) with the secret. Saving the list on a running proxy sends `velocity reload`; backends pick up changes on their next start. The TOML/YAML edits are small line-based editors (`packages/config/src/proxy.ts`) that keep everything they don't own.
 
 **Remote agents (future).** `RuntimeAgent` separates orchestration from process control. `RuntimeClient` implements local IPC and `LocalAgent` is the process owner (also injectable for embedded tests). Remote hosts would need authenticated remote transport plus filesystem, installation and resource operations that still belong to the local API today. Container isolation is a later phase.
 
 **Other server software (future).** `ServerProvider` covers versions, builds, Java requirement and installation. Fabric/NeoForge fit this interface directly (plus a mods directory and Modrinth `loaders` filter). Bedrock Dedicated Server needs `LaunchSpec.command` (native binary, no JVM), UDP port 19132 and its own properties/permissions model.
+
+**Files a server can change.** Plugins can rewrite their server's folder at any time, so code outside `packages/backup/src/safe-fs.ts` never touches it with plain `fs` calls: `SafeDir` opens folder by folder without following links, and `ServerSandbox` builds on it. Settings the panel trusts (map, proxy) live in the database, and what is parsed from such files or the console uses linear-time patterns.
 
 ## Data layout
 
@@ -64,4 +66,4 @@ Browser ──HTTP/WS──▶ Control API ──▶ RuntimeClient ──local I
 
 ## Real-time protocol
 
-`/api/ws` (session cookie + Origin check). Server → client messages: `hello`, `console` (batched lines, replay on subscribe), `status`, `metrics`, `players`, `install`, `backup`, `event`, `error`. Client → server messages: `subscribe`, `unsubscribe`, `command`, `ping`. Types live in `packages/shared/src/types.ts`.
+`/api/ws` (session cookie, the session's token as second subprotocol after `craftpanel`, Origin check). Server → client messages: `hello`, `console` (batched lines, replay on subscribe), `status`, `metrics`, `players`, `install`, `backup`, `event`, `error`. Client → server messages: `subscribe`, `unsubscribe`, `command`, `ping`. Types live in `packages/shared/src/types.ts`.

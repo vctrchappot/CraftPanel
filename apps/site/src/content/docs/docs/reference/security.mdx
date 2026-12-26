@@ -12,30 +12,31 @@ CraftPanel controls processes and files on your machine. Whoever has an Owner or
 ## Accounts and sessions
 
 - Local accounts only. Passwords are hashed with scrypt and a per-user salt.
-- Random 256-bit session tokens in an `HttpOnly`, `SameSite=Strict` cookie; only a hash is stored. Sessions end on sign-out, password or role change and account deactivation, and open live connections close with them.
+- Random 256-bit session tokens in an `HttpOnly`, `SameSite=Strict` cookie; only a hash is stored. Browsers send cookies to every program on the same host, so the cookie alone signs nobody in: requests also need the session's token. Sessions end on sign-out, password or role change and account deactivation, and open live connections close with them.
 - Network-exposed installs need a **one-time setup token** from the host for the first account.
 - Optional **two-factor sign-in** (TOTP) with recovery codes, required per role if you like.
-- Sign-in is rate-limited; the whole API is limited too.
+- Sign-in is rate-limited per address and slowed down per account after repeated wrong passwords; the whole API is limited too.
 
 ## Network and requests
 
 - By default only **private networks and VPNs** may reach the dashboard, even when it listens on all interfaces. Public clients always need HTTPS.
-- Every state-changing request needs a CSRF token, and cross-origin requests are rejected by their `Origin`, for WebSockets too.
+- Every API request needs the session's token in the `X-CSRF-Token` header (scripts get it as `csrfToken` when they sign in), and cross-origin requests are rejected by their `Origin`, for WebSockets too.
 - Forwarding headers are only accepted from proxies you configure explicitly.
+- A content security policy keeps foreign scripts out of the dashboard's pages.
 - All input is validated. Console commands and property values must be single lines, so nothing can be smuggled in.
 
 ## Processes and files
 
 - **No shell is ever used.** Java starts with an explicit argument list, and JVM arguments are restricted.
 - The browser can only send Minecraft console commands to a server. There is no host terminal.
-- Each server is confined to its own directory: absolute paths, `..`, drive letters and symlink escapes are rejected. Archive extraction has size and entry limits.
+- Each server is confined to its own directory: absolute paths, `..`, and drive letters are rejected, and symbolic links in a server's folder are never followed: the file manager refuses them and backups leave them out. Archive extraction has size and entry limits.
 
 ## Downloads
 
-- Server software, Java and add-ons are downloaded over HTTPS from an allowlist of official hosts (Mojang, PaperMC, Fabric, NeoForge, Adoptium, Modrinth, Hangar) and verified against published checksums.
+- Server software, Java and add-ons are downloaded over HTTPS from an allowlist of official hosts (Mojang, PaperMC, Fabric, NeoForge, Adoptium, Modrinth, Hangar) and verified against published checksums (Fabric publishes none for its launcher).
 - Modpack files must come from hosts the format allows, are checked against their SHA-512 and may only land in folders such as `mods/` or `config/`.
 - CraftPanel never runs add-ons itself. The one exception is the official NeoForge installer, verified and run without a shell.
-- Dashboard updates don't grant CraftPanel extra rights: on Linux it can only drop a request file that a root-owned unit picks up; the installer verifies the release's checksum.
+- Dashboard updates don't grant CraftPanel extra rights: on Linux it can only drop a request file that a root-owned unit picks up; the installer verifies the release's checksum. Releases after 1.3.0 are also signed by GitHub: `gh attestation verify <file> --repo vctrchappot/CraftPanel`.
 
 ## Privacy
 
@@ -49,6 +50,8 @@ On a Linux service install every Minecraft server runs under its own system acco
 
 - **Plain HTTP by default.** On a LAN, passwords travel unencrypted. Use a VPN or HTTPS beyond a trusted home network.
 - Secrets such as two-factor keys, the DuckDNS token and SMTP password are stored in the database, protected by file permissions. Protect the data directory and backups of it.
+- **The console is powerful.** Whoever may use a server's console (Operator and up) can also make players Minecraft operators there.
+- An isolated server can still use the network, including other devices on your LAN, and fill the disk.
 - Rate limits live in memory per process.
 
 The full technical security notes are in [`docs/security`](https://github.com/vctrchappot/CraftPanel/blob/main/docs/security/README.md) on GitHub.
