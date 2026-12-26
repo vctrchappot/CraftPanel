@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isIP } from "node:net";
@@ -41,6 +42,22 @@ export function rateLimitKey(address: string): string {
   const groups = head ? head.split(":") : [];
   if (tail !== undefined) while (groups.length < 8 - (tail ? tail.split(":").length : 0)) groups.push("0");
   return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
+
+/**
+ * The dashboard's Content-Security-Policy per page. Exported pages carry inline scripts (Next.js puts the page's data
+ * there), so each page allows exactly its own by their hashes: whatever text ends up in a page can't run as a script.
+ */
+export function pagePolicies(webDir: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const entry of fs.readdirSync(webDir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".html")) continue;
+    const file = path.join(entry.parentPath, entry.name);
+    const hashes = [...fs.readFileSync(file, "utf8").matchAll(/<script(?![^>]*\ssrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => `'sha256-${crypto.createHash("sha256").update(m[1]!).digest("base64")}'`);
+    out.set(file, `default-src 'none'; script-src 'self' ${[...new Set(hashes)].join(" ")}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; ` +
+      "frame-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
+  }
+  return out;
 }
 
 export interface BuildOptions {
@@ -186,6 +203,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   // Serve the exported dashboard (production). In development Next.js serves it.
   const webDir = ctx.config.webDir;
   if (webDir && fs.existsSync(path.join(webDir, "index.html"))) {
+    const policies = pagePolicies(webDir);
     await app.register(fastifyStatic, {
       root: webDir,
       prefix: "/",
@@ -198,6 +216,8 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
       setHeaders(reply, file) {
         // Next.js puts content hashes in these file names, so they never change.
         reply.header("Cache-Control", /[\\/]_next[\\/]static[\\/]/.test(file) ? "public, max-age=31536000, immutable" : "no-cache");
+        const policy = policies.get(path.normalize(file).replace(/\.(br|gz)$/, ""));
+        if (policy) reply.header("Content-Security-Policy", policy);
       },
     });
     app.setNotFoundHandler((req, reply) => {

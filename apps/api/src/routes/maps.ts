@@ -78,7 +78,8 @@ export async function mapRoutes(app: FastifyInstance, ctx: AppContext) {
       done(null, Object.fromEntries(new URLSearchParams(String(body))));
     });
     viewer.addHook("onRequest", async (_req, reply) => {
-      reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer")
+      // Not "no-referrer": browsers then send "Origin: null" with the password form, which the origin check refuses.
+      reply.header("Cache-Control", "no-store").header("Referrer-Policy", "same-origin")
         .header("X-Frame-Options", "SAMEORIGIN").header("X-Robots-Tag", "noindex, nofollow");
     });
     viewer.post<Id>("/map/:id/unlock", { config: { rateLimit: { max: 6, timeWindow: "1 minute" } } }, async (req, reply) => {

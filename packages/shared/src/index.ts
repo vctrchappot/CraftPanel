@@ -1,3 +1,8 @@
+import { z } from "zod";
+
+// Zod compiles checks with `new Function` where it can; the dashboard's Content-Security-Policy forbids that.
+if ("document" in globalThis) z.config({ jitless: true });
+
 export * from "./roles";
 export * from "./schemas";
 export * from "./types";

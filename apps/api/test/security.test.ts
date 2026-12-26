@@ -7,7 +7,7 @@ import type { FastifyInstance } from "fastify";
 import { auditLog, servers } from "@craftpanel/database";
 import { maskAddresses } from "@craftpanel/shared";
 import { dataLayout } from "@craftpanel/server-runtime";
-import { buildApp, rateLimitKey } from "../src/app";
+import { buildApp, pagePolicies, rateLimitKey } from "../src/app";
 import { LoginThrottle, CodeLimit } from "../src/auth/throttle";
 import { createContext } from "../src/bootstrap";
 import type { AppConfig } from "../src/config";
@@ -259,5 +259,32 @@ describe("storage locations", () => {
       expect(r.statusCode, `${directory}: ${r.body}`).toBe(400);
       expect(r.json().error.message, directory).toMatch(/storage location/i);
     }
+  });
+});
+
+describe("content security policy", () => {
+  it("allows a page's own inline scripts and no others", async () => {
+    const web = path.join(root, "web");
+    await fs.mkdir(path.join(web, "login"), { recursive: true });
+    const inline = "self.__next_f=[1]";
+    await fs.writeFile(path.join(web, "index.html"), "<script src=\"/a.js\"></script><p>home</p>");
+    await fs.writeFile(path.join(web, "login", "index.html"), `<script>${inline}</script><script src="/a.js" async></script><script id="x">${inline}</script>`);
+    const policies = pagePolicies(web);
+    const home = policies.get(path.join(web, "index.html"))!;
+    const login = policies.get(path.join(web, "login", "index.html"))!;
+    expect(home).toMatch(/script-src 'self' ;/);
+    expect(login.match(/'sha256-[^']+'/g)).toEqual([`'sha256-${crypto.createHash("sha256").update(inline).digest("base64")}'`]);
+    for (const policy of [home, login]) {
+      expect(policy).toContain("default-src 'none'");
+      expect(policy).toContain("frame-ancestors 'none'");
+      expect(policy.split(";").find((d) => d.includes("script-src"))).not.toMatch(/unsafe|\*|https?:/);
+    }
+
+    const other = await buildApp({ ...ctx, config: { ...ctx.config, webDir: web } } as AppContext, { logger: false });
+    try {
+      const page = await other.inject({ method: "GET", url: "/login/" });
+      expect(page.statusCode).toBe(200);
+      expect(page.headers["content-security-policy"]).toBe(login);
+    } finally { await other.close(); }
   });
 });

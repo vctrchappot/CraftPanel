@@ -138,6 +138,23 @@ try {
   assert((await exported.arrayBuffer()).byteLength > 10_000);
   record("dashboard-reads-writes-and-backs-up-game-files", { backup: backup.id, levelDatModeAfterSave: levelMode.toString(8) });
 
+  // Links a plugin plants: neither the dashboard nor the runtime's file sharing may follow them.
+  const database = await fs.stat(path.join(data, "craftpanel.db"));
+  for (const [name, target] of Object.entries({ "planted-db.txt": denied.database, "planted-other.txt": denied.otherServer, "planted-token.txt": denied.runtimeToken })) {
+    assert(await asGame(accA, "ln", ["-s", target, path.join(dirA, name)]), "A cannot create a link in its own directory");
+    for (const route of ["content", "download"]) {
+      const answer = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/files/${route}?path=${name}`, { headers: { cookie: c.session().cookie, "x-csrf-token": c.session().csrf } });
+      assert(answer.status >= 400, `The dashboard followed ${name} (${route}: ${answer.status})`);
+    }
+  }
+  assert(await asGame(accA, "ln", ["-s", dirB, path.join(dirA, "planted-dir")]));
+  const through = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/files/content?path=${encodeURIComponent("planted-dir/server.properties")}`, { headers: { cookie: c.session().cookie, "x-csrf-token": c.session().csrf } });
+  assert(through.status >= 400, `The dashboard followed a linked folder: ${through.status}`);
+  const databaseAfter = await fs.stat(path.join(data, "craftpanel.db"));
+  assert.deepEqual([databaseAfter.mode, databaseAfter.gid], [database.mode, database.gid], "sharing changed the database's permissions");
+  for (const [what, file] of Object.entries(denied)) assert.equal(await asGame(accA, "cat", [file]), false, `A can read ${what} after planting links`);
+  record("planted-links-are-not-followed");
+
   // Leftovers: a process a plugin forked off dies with its server.
   spawn("setpriv", [`--reuid=${accA.uid}`, `--regid=${accA.gid}`, "--clear-groups", "--", "setsid", "-f", "sleep", "600"], { stdio: "ignore", detached: true }).unref();
   await wait(async () => (await run("pgrep", ["-u", String(accA.uid), "sleep"]).then(() => true, () => false)));
