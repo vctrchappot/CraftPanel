@@ -3,53 +3,14 @@
 //   LINK_PLAYIT=1  prints the playit.gg link, waits for you to approve it and pings through the playit.gg address too.
 //   KEEP_OPEN=<file>  keeps the instance running until that file exists (for a look in the browser).
 import fs from "node:fs";
-import net from "node:net";
-import dns from "node:dns/promises";
 import assert from "node:assert/strict";
 import { client } from "./client.mjs";
+import { ping } from "./minecraft.mjs";
 
 const [base, mcVersion = "1.21.4", mcPort = "25691"] = process.argv.slice(2);
 const c = client(base);
 const port = Number(mcPort);
 
-const varint = (n) => {
-  const out = [];
-  do {
-    out.push((n & 0x7f) | (n > 0x7f ? 0x80 : 0));
-    n >>>= 7;
-  } while (n);
-  return Buffer.from(out);
-};
-/** Minecraft server list ping, like the game's multiplayer screen (including its SRV lookup). */
-async function ping(address) {
-  let [host, p] = address.split(":");
-  if (!p) {
-    const srv = await dns.resolveSrv(`_minecraft._tcp.${host}`).catch(() => []);
-    [host, p] = srv[0] ? [srv[0].name, srv[0].port] : [host, 25565];
-  }
-  return new Promise((resolve, reject) => {
-    const s = net.connect({ host, port: Number(p) });
-    s.setTimeout(10_000, () => s.destroy(new Error("ping timeout")));
-    s.once("error", reject);
-    let buf = Buffer.alloc(0);
-    s.once("connect", () => {
-      const name = Buffer.from(host);
-      const body = Buffer.concat([varint(0), varint(769), varint(name.length), name, Buffer.from([Number(p) >> 8, Number(p) & 255]), varint(1)]);
-      s.write(Buffer.concat([varint(body.length), body, Buffer.from([1, 0])]));
-    });
-    s.on("data", (d) => {
-      buf = Buffer.concat([buf, d]);
-      const start = buf.indexOf("{");
-      try {
-        resolve(JSON.parse(buf.subarray(start).toString("utf8")));
-        s.destroy();
-      } catch {
-        /* incomplete */
-      }
-    });
-    s.once("close", () => reject(new Error("closed without an answer")));
-  });
-}
 const tunnels = (id) => c.call("GET", `/api/servers/${id}/tunnels`);
 async function until(what, fn, ms = 60_000) {
   const end = Date.now() + ms;

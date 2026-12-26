@@ -21,4 +21,6 @@ CRAFTPANEL_PORT=$port CRAFTPANEL_HOST=127.0.0.1 CRAFTPANEL_DATA_DIR=$data CRAFTP
 api=$!
 trap 'kill $api $runtime 2>/dev/null; wait $api 2>/dev/null; wait $runtime 2>/dev/null; rm -rf "$dist"' EXIT
 for _ in $(seq 1 60); do curl -fsS -o /dev/null "http://127.0.0.1:$port/api/ready" 2>/dev/null && break; sleep 1; done
+# For scenarios that restart the dashboard themselves.
+export CP_DIST=$dist CP_DATA=$data CP_API_PID=$api
 node "$here/$scenario" "http://127.0.0.1:$port" "$@"
