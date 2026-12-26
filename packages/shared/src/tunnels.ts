@@ -103,6 +103,32 @@ export interface TunnelTest {
 }
 
 export const tunnelTestSchema = z.object({ provider: z.enum(["playit", "pinggy", "ngrok", "vps", "upnp", "e4mc", "minekube", "manual"]) });
+
+/** What status services on the internet say about one of the server's addresses. */
+export interface ExternalCheck {
+  /** other: a different server answers there; unknown: nobody could say. */
+  state: "online" | "offline" | "other" | "unknown";
+  /** null: nothing was asked. */
+  address: string | null;
+  message: string;
+  hint: string | null;
+  version: string | null;
+  motd: string | null;
+  players: { online: number; max: number } | null;
+  services: {
+    name: string;
+    /** The same check on the service's own page. */
+    url: string;
+    result: "online" | "offline" | "unavailable";
+    checkedAt: number | null;
+    /** Until then the service repeats this answer. */
+    nextAt: number | null;
+  }[];
+}
+/** public: the DuckDNS name or public IP address with the server's port. */
+export const externalCheckSchema = z.object({ target: z.enum(["public", ...tunnelTestSchema.shape.provider.options]) });
+export type ExternalCheckTarget = z.infer<typeof externalCheckSchema>["target"];
+
 export const ngrokToggleSchema = z.object({
   enabled: z.boolean(),
   /** "" for a random address; left out: unchanged. */

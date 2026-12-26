@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { connectEntries, type ConnectionAddresses } from "@/lib/network";
 import { useAction } from "@/lib/queries";
+import { OutsideCheck } from "./outside-check";
 import { InternetAccess } from "./tunnels";
 import { CopyButton } from "./workspace";
 
@@ -64,26 +65,29 @@ export function NetworkTab({ server: s }: { server: ServerDetail }) {
           <p className="text-xs text-muted-foreground">In Minecraft: Multiplayer → Add Server → enter the address.</p>
         </Section>
 
-        <Section title="Diagnostics" description="Checks run on this machine. Looking up your public IP contacts api.ipify.org.">
-          <div className="flex flex-wrap gap-2">
-            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(false)} loading={diagnose.isPending && diagnose.variables === false}>
-              <Radar /> Run local checks
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(true)} loading={diagnose.isPending && diagnose.variables === true}>
-              <Globe /> Check public IP & CGNAT
-            </Button>
-          </div>
-          {diag && (
-            <Panel className="divide-y divide-border">
-              {diag.findings.map((f, i) => (
-                <div key={i} className="flex gap-3 px-4 py-3 text-[13px]">
-                  {f.level === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : f.level === "error" ? <XCircle className="size-4 shrink-0 text-destructive" /> : f.level === "warn" ? <AlertTriangle className="size-4 shrink-0 text-warning" /> : <Info className="size-4 shrink-0 text-muted-foreground" />}
-                  <p>{f.message}</p>
-                </div>
-              ))}
-            </Panel>
-          )}
-        </Section>
+        <div className="space-y-10">
+          <Section title="Diagnostics" description="Checks run on this machine. Looking up your public IP contacts api.ipify.org.">
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(false)} loading={diagnose.isPending && diagnose.variables === false}>
+                <Radar /> Run local checks
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => diagnose.mutate(true)} loading={diagnose.isPending && diagnose.variables === true}>
+                <Globe /> Check public IP & CGNAT
+              </Button>
+            </div>
+            {diag && (
+              <Panel className="divide-y divide-border">
+                {diag.findings.map((f, i) => (
+                  <div key={i} className="flex gap-3 px-4 py-3 text-[13px]">
+                    {f.level === "ok" ? <CheckCircle2 className="size-4 shrink-0 text-success" /> : f.level === "error" ? <XCircle className="size-4 shrink-0 text-destructive" /> : f.level === "warn" ? <AlertTriangle className="size-4 shrink-0 text-warning" /> : <Info className="size-4 shrink-0 text-muted-foreground" />}
+                    <p>{f.message}</p>
+                  </div>
+                ))}
+              </Panel>
+            )}
+          </Section>
+          {canManage && <OutsideCheck serverId={s.id} addresses={n.addresses.public ?? []} ownName={n.ddnsDomain ? `${n.ddnsDomain}${portSuffix}` : null} />}
+        </div>
       </div>
 
       {canManage && <InternetAccess server={s} port={n.port} forwardTarget={forwardTarget ?? null} />}

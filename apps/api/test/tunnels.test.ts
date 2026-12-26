@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq, serverTunnels, servers } from "@craftpanel/database";
 import { dataLayout, TunnelHost, type RuntimeAgent } from "@craftpanel/server-runtime";
+import type { ExternalAnswer, ExternalChecker, ExternalServiceId } from "@craftpanel/network";
 import type { ServerTunnels } from "@craftpanel/shared";
 import { createContext } from "../src/bootstrap";
 import { buildApp } from "../src/app";
@@ -65,6 +66,8 @@ const launches: { command: string; args: string[] }[] = [];
 let router: Awaited<ReturnType<typeof fakeRouter>>;
 const relay = { reachable: false, ngrok: false };
 const pinged: string[] = [];
+/** What the status services on the internet answer; null: not reachable. */
+const outside = { mcstatus: null as ExternalAnswer | null, mcsrvstat: null as ExternalAnswer | null, asked: [] as string[] };
 const sshOutput = "tcp://abcde-203-0-113-7.run.pinggy-free.link:39787\\r\\n";
 
 async function addServer(name: string, port: number, software: "paper" | "velocity" | "fabric" = "paper") {
@@ -93,6 +96,8 @@ beforeAll(async () => {
       createRetryMs: 10,
       probe: async () => relay.reachable,
       tailscale: async () => ({ state: "running", ip: "100.64.0.5", name: "home.tail1.ts.net", devices: 2, online: 1, peers: [{ name: "phone", online: true }], loginUrl: "https://login.tailscale.com/a/secret", expiresAt: null }),
+      publicIp: async () => "203.0.113.7",
+      external: { ask: async (id: ExternalServiceId, address: string) => { outside.asked.push(address); if (!outside[id]) throw new Error("refused"); return outside[id]; } } as unknown as ExternalChecker,
       ping: async (address) => { pinged.push(address); if (address.startsWith("dead")) throw new Error("no"); return { version: address.startsWith("other") ? "Hub" : "Paper", latencyMs: 42 }; },
       spawn: ((command: string, args: string[], opts: object) => {
         launches.push({ command: path.basename(command), args });
@@ -263,6 +268,58 @@ describe("internet tunnels", () => {
   it("explains ngrok's own error codes", () => {
     expect(explainSsh("ngrok", ["ERROR: You must add a credit or debit card before you can use TCP endpoints.", "", "ERR_NGROK_8013"], null)).toMatchObject({ message: expect.stringContaining("ERR_NGROK_8013"), hint: expect.stringContaining("Billing") });
     expect(explainSsh("ngrok", ["ERROR: x", "ERR_NGROK_999"], null).hint).toContain("ngrok.com/docs/errors/err_ngrok_999");
+  });
+
+  it("asks services on the internet, with a second opinion only when needed", async () => {
+    const check = (target: string, headers = owner) => call(headers, "POST", `/api/servers/${id}/network/check-from-outside`, { target });
+    const said = (online: boolean, x = {}) => ({ online, checkedAt: Date.now(), expiresAt: Date.now() + 60_000, version: online ? "Paper" : null, motd: null, players: null, ...x });
+    const names = (r: { json: () => { services: { name: string }[] } }) => r.json().services.map((s) => s.name);
+    expect((await check("vps")).json()).toMatchObject({ state: "offline", message: "The server isn't running", services: [] });
+    expect((await check("evil.example")).statusCode).toBe(400);
+    expect(outside.asked).toEqual([]);
+    const status = vi.spyOn(ctx.servers.agent, "status").mockReturnValue("running");
+    try {
+      expect((await check("vps")).statusCode).toBe(409);
+      // One yes is enough.
+      outside.mcstatus = said(true);
+      const port = (await ctx.servers.row(id)).port;
+      const yes = await check("public");
+      expect(yes.json()).toMatchObject({ state: "online", address: `203.0.113.7:${port}`, services: [{ name: "mcstatus.io", result: "online" }] });
+      expect(names(yes)).toHaveLength(1);
+      // A no, a refusal and an old answer.
+      outside.mcstatus = said(false);
+      outside.mcsrvstat = said(true, { checkedAt: Date.now() - 200_000 });
+      const no = await check("public");
+      expect(names(no)).toEqual(["mcstatus.io", "mcsrvstat.us"]);
+      expect(no.json()).toMatchObject({ state: "offline", hint: expect.stringContaining("router") });
+      outside.mcsrvstat = said(true);
+      expect((await check("public")).json().state).toBe("online");
+      outside.mcstatus = null;
+      expect((await check("public")).json()).toMatchObject({ state: "online", services: [{ result: "unavailable" }, { result: "online" }] });
+      outside.mcsrvstat = null;
+      expect((await check("public")).json()).toMatchObject({ state: "unknown", hint: expect.stringContaining("nothing about your server") });
+      // From before the start.
+      await ctx.database.db.update(servers).set({ startedAt: Date.now() }).where(eq(servers.id, id));
+      outside.mcstatus = outside.mcsrvstat = said(false, { checkedAt: Date.now() - 30_000 });
+      expect((await check("public")).json()).toMatchObject({ state: "unknown", message: expect.stringContaining("before the server started") });
+      // Another server at the address; an own address may lead through a proxy.
+      outside.mcstatus = said(true, { version: "Hub 1.8" });
+      expect((await check("public")).json()).toMatchObject({ state: "other", hint: expect.stringContaining("Hub 1.8") });
+      await call(owner, "PUT", `/api/servers/${id}/tunnels/manual`, { address: "play.example.com" });
+      expect((await check("manual")).json().state).toBe("online");
+      // Nothing to ask the internet about.
+      outside.asked.length = 0;
+      for (const local of ["192.168.1.5:25565", "100.64.0.5", "localhost"]) {
+        await call(owner, "PUT", `/api/servers/${id}/tunnels/manual`, { address: local });
+        expect((await check("manual")).json()).toMatchObject({ state: "offline", message: expect.stringContaining("own network") });
+      }
+      expect(outside.asked).toEqual([]);
+    } finally {
+      status.mockRestore();
+      await ctx.database.db.update(servers).set({ startedAt: null }).where(eq(servers.id, id));
+      await call(owner, "PUT", `/api/servers/${id}/tunnels/manual`, { address: "" });
+      pinged.length = 0;
+    }
   });
 
   it("tests an address from outside, and only the server's own", async () => {

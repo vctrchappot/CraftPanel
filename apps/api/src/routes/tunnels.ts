@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { canAccess, ngrokToggleSchema, publicAddressSchema, tunnelTestSchema, tunnelToggleSchema, vpsSettingsSchema, vpsToggleSchema } from "@craftpanel/shared";
+import { canAccess, externalCheckSchema, ngrokToggleSchema, publicAddressSchema, tunnelTestSchema, tunnelToggleSchema, vpsSettingsSchema, vpsToggleSchema } from "@craftpanel/shared";
 import { actorOf, requirePermission, type AppContext } from "../context";
 import { parse } from "../validate";
 
@@ -44,6 +44,10 @@ export async function tunnelRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<IdParams>("/api/servers/:id/tunnels/test", limited, async (req) => {
     requirePermission(req, "network.manage");
     return tunnels.test(await servers.row(req.params.id), parse(tunnelTestSchema, req.body).provider);
+  });
+  app.post<IdParams>("/api/servers/:id/network/check-from-outside", limited, async (req) => {
+    requirePermission(req, "network.manage");
+    return tunnels.checkFromOutside(await servers.row(req.params.id), parse(externalCheckSchema, req.body).target);
   });
   app.put<IdParams>("/api/servers/:id/tunnels/manual", async (req) => {
     requirePermission(req, "network.manage");

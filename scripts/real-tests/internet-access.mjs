@@ -79,6 +79,10 @@ if (parts.has("survive")) {
   const tested = await c.call("POST", `/api/servers/${paper.id}/tunnels/test`, { provider: "pinggy" });
   assert.ok(tested.ok, JSON.stringify(tested));
   console.log(`ok: Test address reaches Paper through Pinggy in ${tested.latencyMs} ms`);
+  const outside = await c.call("POST", `/api/servers/${paper.id}/network/check-from-outside`, { target: "pinggy" });
+  assert.equal(outside.state, "online", JSON.stringify(outside));
+  assert.match(outside.version, /1\.21\.4/);
+  console.log(`ok: ${outside.services.map((s) => `${s.name} says ${s.result}`).join(", ")}: ${outside.version}, ${outside.players.online}/${outside.players.max}`);
   player.destroy();
   await put(paper.id, "pinggy", { enabled: false });
   await until("closed", () => ping(address).then(() => false, () => true));

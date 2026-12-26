@@ -2,8 +2,8 @@ import { execFile, type spawn } from "node:child_process";
 import path from "node:path";
 import { paperProxyProtocol, velocityProxyProtocol } from "@craftpanel/config";
 import type { Database } from "@craftpanel/database";
-import { parseTailscaleStatus, pingMinecraft, tailscaleCommands, vpsSetupScript, type TailscaleState, type VpsConfig } from "@craftpanel/network";
-import { conflict, SOFTWARE_INFO, type PublicAddress, type ServerTunnels, type TunnelProviderId, type TunnelTest } from "@craftpanel/shared";
+import { EXTERNAL_SERVICES, ExternalChecker, fetchPublicIp, isCgnatIPv4, isLinkLocal, isLoopback, isPrivateIPv4, parseTailscaleStatus, pingMinecraft, splitAddress, tailscaleCommands, vpsSetupScript, type ExternalAnswer, type ExternalServiceId, type TailscaleState, type VpsConfig } from "@craftpanel/network";
+import { conflict, CRAFTPANEL_VERSION, SOFTWARE_INFO, type ExternalCheck, type ExternalCheckTarget, type PublicAddress, type ServerTunnels, type TunnelProviderId, type TunnelTest } from "@craftpanel/shared";
 import { SYSTEM_ACTOR, type ActivityService, type Actor } from "../activity";
 import type { GameService } from "../game";
 import { paperHasGlobalConfig, type ProxyService } from "../proxy";
@@ -33,6 +33,8 @@ export interface TunnelOverrides {
   probe?: (host: string, port: number) => Promise<boolean>;
   tailscale?: () => Promise<TailscaleState | null>;
   ping?: typeof pingMinecraft;
+  external?: ExternalChecker;
+  publicIp?: () => Promise<string>;
 }
 
 const LABELS: Record<Exclude<TunnelProviderId, "manual">, string> & { manual: string } = {
@@ -45,6 +47,13 @@ const LABELS: Record<Exclude<TunnelProviderId, "manual">, string> & { manual: st
   minekube: "Internet (Minekube Connect)",
   manual: "Internet (own tunnel)",
 };
+const NOT_FORWARDED = "Check the rule in your router and this computer's firewall. If Check public IP & CGNAT reports carrier-grade NAT, port forwarding can't work; use playit.gg instead.";
+const OUTSIDE_HINTS: Partial<Record<ExternalCheckTarget, string>> = {
+  public: NOT_FORWARDED,
+  upnp: NOT_FORWARDED,
+  vps: "Check that the port is open in the rented server's firewall.",
+  manual: "Check that your tunnel program is running and the address is right.",
+};
 const PAPER_GLOBAL = "config/paper-global.yml";
 
 /** Every way players from outside reach a server: tunnels, port forwarding and Bedrock support (Network tab). */
@@ -54,6 +63,7 @@ export class TunnelService {
   readonly upnp: PortMapper;
   readonly bedrock: BedrockService;
   readonly addons: AddonTunnels;
+  private external: ExternalChecker;
   private d: TunnelDeps;
   private stopped = true;
   private tailscale: { at: number; value: Promise<TailscaleState | null> } | null = null;
@@ -73,6 +83,7 @@ export class TunnelService {
     this.upnp = new PortMapper(d, opts);
     this.bedrock = new BedrockService(d, game);
     this.addons = new AddonTunnels(d, game);
+    this.external = opts.external ?? new ExternalChecker({ userAgent: `CraftPanel/${CRAFTPANEL_VERSION}` });
     servers.hooks.deleted.push(async (id) => {
       await this.ssh.forget(id);
       await this.playit.forget(id);
@@ -246,12 +257,60 @@ export class TunnelService {
         message: `No Minecraft server answers at ${address}`,
         hint:
           provider === "upnp"
-            ? "Many routers don't let you use your own public address from inside your network. Ask a friend, or try it with a phone's mobile data."
+            ? "Many routers don't let you use your own public address from inside your network. Use Check from outside above to be sure."
             : provider === "manual"
               ? "Check that your tunnel program is running and the address is right."
               : "A new address can take a minute to work. Try again, and turn it off and on if that doesn't help.",
       };
     }
+  }
+
+  /** Asks services on the internet for the server, for a view that doesn't start in this network. */
+  async checkFromOutside(row: ServerRow, target: ExternalCheckTarget): Promise<ExternalCheck> {
+    const nothing = { version: null, motd: null, players: null, services: [] };
+    if (this.d.servers.agent.status(row.id) !== "running") return { ...nothing, state: "offline", address: null, message: "The server isn't running", hint: "Start it, then check again." };
+    const address = target === "public" ? await this.ownAddress(row) : (await this.publicAddresses(row.id)).find((a) => a.provider === target)?.address;
+    if (address === null) return { ...nothing, state: "unknown", address: null, message: "Your public IP address could not be looked up", hint: "Check this computer's internet connection and try again." };
+    if (!address) throw conflict("There is no address to check yet");
+    const { host } = splitAddress(address);
+    if ([isPrivateIPv4, isCgnatIPv4, isLoopback, isLinkLocal].some((local) => local(host)) || !/[.:]/.test(host)) return { ...nothing, state: "offline", address, message: `${address} only works inside your own network`, hint: "Friends elsewhere need one of the ways under Play over the internet." };
+
+    const services: ExternalCheck["services"] = [];
+    const ask = async (id: ExternalServiceId): Promise<ExternalAnswer | null> => {
+      const { name, page } = EXTERNAL_SERVICES[id];
+      const a = await this.external.ask(id, address).catch(() => null);
+      services.push({ name, url: page(address), result: !a ? "unavailable" : a.online ? "online" : "offline", checkedAt: a?.checkedAt ?? null, nextAt: a?.expiresAt ?? null });
+      // From before this start: says nothing about the server as it is now.
+      return a && !a.online && a.checkedAt < (row.startedAt ?? 0) ? null : a;
+    };
+    const own = target === "manual" ? null : (this.opts.ping ?? pingMinecraft)(`127.0.0.1:${row.port}`).catch(() => null);
+    const first = await ask("mcstatus");
+    // One yes is enough. The second opinion keeps its answers for longer, so an old yes doesn't outweigh a new no.
+    const second = first?.online ? null : await ask("mcsrvstat");
+    const good = first?.online ? first : second?.online && (!first || second.checkedAt > first.checkedAt - 60_000) ? second : null;
+    if (!good) {
+      if (first || second) return { ...nothing, services, address, state: "offline", message: `Not reachable from the internet at ${address}`, hint: OUTSIDE_HINTS[target] ?? "A new address can take a minute to work. Check again then, and turn it off and on if that doesn't help." };
+      const old = services.some((s) => s.result === "offline");
+      return { ...nothing, services, address, state: "unknown", message: old ? "The only answer is from before the server started" : "The status services can't be reached right now", hint: old ? "Check again in a few minutes." : "This says nothing about your server. Try again later, or open one of the reports below." };
+    }
+    const seen = { version: good.version, motd: good.motd, players: good.players, services, address };
+    const mine = (await own)?.version;
+    // With query switched on, services report "1.21.4" where the server list says "Paper 1.21.4".
+    if (mine && good.version && !mine.includes(good.version) && !good.version.includes(mine)) return { ...seen, state: "other", message: `Something else answers at ${address}`, hint: `It calls itself ${good.version}, but this server is ${mine}. Check that the address leads to this server.` };
+    return { ...seen, state: "online", message: `Reachable from the internet at ${address}`, hint: target === "minekube" ? "Minekube can repeat an old answer after the server has stopped, so only joining proves that the connection works right now." : null };
+  }
+
+  /** What players type after a port forwarding; null when it can't be found out. */
+  private async ownAddress(row: ServerRow): Promise<string | null> {
+    const s = await this.d.settings.get();
+    let host = s.ddnsProvider !== "none" ? s.ddnsDomain : "";
+    if (!host) {
+      const ip = await (this.opts.publicIp ?? fetchPublicIp)().catch(() => null);
+      if (!ip) return null;
+      if (ip !== s.publicIp) await this.d.settings.set({ publicIp: ip });
+      host = ip;
+    }
+    return row.port === 25565 ? host : `${host}:${row.port}`;
   }
 
   async setUpnp(row: ServerRow, enabled: boolean, actor: Actor) {
