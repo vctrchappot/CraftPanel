@@ -7,6 +7,7 @@ import { checkRuntimePaths, type RuntimePathAccess } from "./access";
 import type { IsolationStatus } from "./isolation";
 import type { LimitSupport } from "./limiter";
 import type { ResourceLimits } from "./managed-server";
+import type { TunnelRunner } from "./tunnel-host";
 
 export interface AgentEvents {
   connection: [connected: boolean];
@@ -26,6 +27,8 @@ export interface AgentEvents {
 export interface RuntimeAgent extends EventEmitter<AgentEvents> {
   readonly connected: boolean;
   readonly identity: { protocol: number; build: string; isolation?: IsolationStatus; limits?: LimitSupport } | null;
+  /** Runs tunnel programs that outlive this dashboard; null when the runtime can't (older or embedded). */
+  readonly tunnelRunner: TunnelRunner | null;
   owns(serverId: string): boolean;
   serverIds(): string[];
   checkPaths(directory: string, javaPath: string): Promise<RuntimePathAccess>;
@@ -62,6 +65,7 @@ const TICK_INTERVAL_MS = 15000;
 export class LocalAgent extends EventEmitter<AgentEvents> implements RuntimeAgent {
   readonly connected = true;
   readonly identity = null;
+  readonly tunnelRunner = null;
   private servers = new Map<string, ManagedServer>();
   private software = new Map<string, ServerSoftware>();
   private watchers = new Map<string, number>();

@@ -11,4 +11,5 @@ export * from "./service";
 export * from "./isolation";
 export * from "./cgroups";
 export * from "./limiter";
+export * from "./tunnel-host";
 export * from "./windows-jobs";

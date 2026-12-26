@@ -9,6 +9,7 @@ import { runtimeReporter, type RuntimeDiagnosticSink } from "./diagnostics";
 import type { RuntimePathAccess } from "./access";
 import type { IsolationStatus } from "./isolation";
 import type { LimitSupport } from "./limiter";
+import type { TunnelLine, TunnelProcess, TunnelRunner, TunnelSpec } from "./tunnel-host";
 import { channel, COMMAND_TTL_MS, emptyRuntimeInfo, RUNTIME_PROTOCOL, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
 
 /** A dashboard connection, never an owner of Minecraft processes. No command retries. */
@@ -21,6 +22,7 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
   private session = "";
   private sequence = 0;
   private snapshots = new Map<string, RuntimeSnapshot>();
+  private tunnels = new RemoteTunnels((method, extra) => this.call(method, "", extra));
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
   private watches = new Map<string, number>();
   private retry: NodeJS.Timeout | null = null;
@@ -51,10 +53,13 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
           if (m.type === "snapshot") {
             const s = m.snapshot as RuntimeSnapshot;
             this.snapshots.set(s.id, { ...s, lines: s.lines ?? this.snapshots.get(s.id)?.lines ?? [] });
+          } else if (m.type === "tunnel" || m.type === "tunnelLine") {
+            this.tunnels.receive(m);
           } else if (m.type === "ready") {
             if (m.protocol !== RUNTIME_PROTOCOL || typeof m.epoch !== "string" || typeof m.session !== "string") { this.report("invalid-handshake"); socket.destroy(); return; }
             this.epoch = m.epoch;
             this.identity = { protocol: RUNTIME_PROTOCOL, build: typeof m.build === "string" ? m.build : "unknown", isolation: parseIsolation(m.isolation), limits: parseLimitSupport(m.limits) };
+            this.tunnels.supported = m.tunnels === true;
             this.session = m.session;
             this.sequence = 0;
             this.connected = true;
@@ -83,6 +88,7 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
         }, this.report);
         socket.once("connect", () => {
           this.snapshots.clear();
+          this.tunnels.reset();
           this.sendFrame?.({ type: "hello", protocol: RUNTIME_PROTOCOL, token });
         });
         socket.on("error", (error) => this.report("socket-error", error));
@@ -99,6 +105,8 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
       throw err;
     }
   }
+
+  get tunnelRunner(): TunnelRunner | null { return this.tunnels.supported ? this.tunnels : null; }
 
   private unavailable() {
     return new AppError(503, "runtime_disconnected", "The Minecraft runtime connection is unavailable", "Server state is unknown. Commands are not queued. If a connection broke during a command, check the actual state before trying again.");
@@ -186,6 +194,43 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
     if (this.retry) clearTimeout(this.retry);
     this.socket?.destroy();
     this.lost();
+  }
+}
+
+/** The runtime's tunnels as this dashboard knows them. */
+class RemoteTunnels extends EventEmitter<{ line: [id: string, line: TunnelLine]; exit: [process: TunnelProcess] }> implements TunnelRunner {
+  supported = false;
+  private known = new Map<string, TunnelProcess>();
+  constructor(private call: (method: string, extra: object) => Promise<unknown>) { super(); }
+
+  reset() { this.known.clear(); }
+  receive(m: Record<string, unknown>) {
+    if (m.type === "tunnel") {
+      const t = m.tunnel as TunnelProcess;
+      this.known.set(t.id, t);
+      if (m.ended) this.emit("exit", t);
+      return;
+    }
+    const line = m.line as TunnelLine;
+    const t = this.known.get(m.id as string);
+    if (t) t.lines = [...t.lines, line].slice(-50);
+    this.emit("line", m.id as string, line);
+  }
+  list() { return [...this.known.values()]; }
+  async open(id: string, key: string, spec: TunnelSpec) {
+    // An old run's output must not be mistaken for the new one's.
+    this.known.set(id, { id, key, openedAt: Date.now(), running: true, exit: null, lines: [] });
+    try {
+      const t = await this.call("openTunnel", { tunnel: id, key, spec }) as TunnelProcess | null;
+      if (t) this.known.set(id, t);
+    } catch (err) {
+      this.known.delete(id);
+      throw err;
+    }
+  }
+  async close(id: string) {
+    await this.call("closeTunnel", { tunnel: id });
+    this.known.delete(id);
   }
 }
 

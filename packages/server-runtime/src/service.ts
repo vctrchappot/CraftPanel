@@ -7,6 +7,7 @@ import type { LaunchHooks, LaunchSpec, ResourceLimits } from "./managed-server";
 import { runtimeReporter, type RuntimeDiagnosticSink } from "./diagnostics";
 import { asGameAccount, detectIsolation, isolationStatus, killLeftovers, prepareServerDirectory, probeAsGame, protectDataDirectory, shareJavaRuntime, shareServerPath, type GameSlot, type Isolation } from "./isolation";
 import { detectLimiter, unavailableLimiter, type Limiter } from "./limiter";
+import { TunnelHost, validateTunnel, type TunnelLine, type TunnelProcess } from "./tunnel-host";
 import { channel, COMMAND_TTL_MS, RUNTIME_PROTOCOL, runtimePaths, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
 
 const EVENTS = ["status", "lines", "players", "metrics", "signal", "exit"] as const;
@@ -32,12 +33,18 @@ export class RuntimeService {
   private isolation: Isolation = { mode: "shared", reason: "Not detected yet" };
   private starting = new Set<string>();
   private limiter = unavailableLimiter("Not detected yet");
+  /** Tunnels don't need the runtime's right to switch accounts, so they are started without it. */
+  readonly tunnels: TunnelHost;
 
   constructor(private dataDir: string, private build = "development", diagnostics?: RuntimeDiagnosticSink,
     private detect: () => Promise<Isolation> = () => detectIsolation(process.env, dataDir, runtimePaths(dataDir).directory),
     private detectLimits: () => Promise<Limiter> = () => detectLimiter(runtimePaths(dataDir).directory)) {
     this.paths = runtimePaths(dataDir);
     this.report = runtimeReporter("service", diagnostics);
+    this.tunnels = new TunnelHost(dataDir, { wrap: () => {
+      const i = this.isolation;
+      return i.mode === "isolated" ? (file, args) => ({ file: i.setpriv, args: ["--inh-caps=-all", "--ambient-caps=-all", "--", file, ...args] }) : null;
+    } });
     // Subscribe before serving; state is sent along with every event, before its consumers run.
     for (const event of EVENTS) this.agent.on(event, (...args: unknown[]) => {
       for (const broadcast of this.broadcasts) broadcast(event, args);
@@ -198,6 +205,8 @@ export class RuntimeService {
     const broadcast = (event: keyof AgentEvents, args: unknown[]) => {
       send({ type: "event", event, args, snapshot: this.snapshot(String(args[0])) });
     };
+    const tunnelLine = (id: string, line: TunnelLine) => void send({ type: "tunnelLine", id, line });
+    const tunnelExit = (tunnel: TunnelProcess) => void send({ type: "tunnel", tunnel, ended: true });
     const send = channel(socket, (m) => {
       if (!authenticated) {
         if (!this.initialized || m.type !== "hello" || m.protocol !== RUNTIME_PROTOCOL || typeof m.token !== "string" || Buffer.byteLength(m.token) !== Buffer.byteLength(this.token) ||
@@ -206,8 +215,11 @@ export class RuntimeService {
         clearTimeout(deadline);
         session = crypto.randomUUID();
         for (const id of Object.keys(this.records)) send({ type: "snapshot", snapshot: this.snapshot(id, true) });
+        for (const tunnel of this.tunnels.list()) send({ type: "tunnel", tunnel });
+        this.tunnels.on("line", tunnelLine);
+        this.tunnels.on("exit", tunnelExit);
         this.broadcasts.add(broadcast);
-        send({ type: "ready", protocol: RUNTIME_PROTOCOL, epoch: this.epoch, session, build: this.build, isolation: isolationStatus(this.isolation), limits: this.limiter.support });
+        send({ type: "ready", protocol: RUNTIME_PROTOCOL, epoch: this.epoch, session, build: this.build, isolation: isolationStatus(this.isolation), limits: this.limiter.support, tunnels: true });
         return;
       }
       // No replay window: a command belongs to exactly this connection and runtime generation.
@@ -221,10 +233,20 @@ export class RuntimeService {
       void (async () => {
         try {
           let result: unknown = null;
-          if (!id && !["ping", "stopAll", "shutdownRuntime", "checkPaths"].includes(String(m.method))) throw new Error("Invalid server id");
+          if (!id && !["ping", "stopAll", "shutdownRuntime", "checkPaths", "openTunnel", "closeTunnel"].includes(String(m.method))) throw new Error("Invalid server id");
           const entry = this.records[id];
           switch (m.method) {
             case "ping": break;
+            case "openTunnel": {
+              const t = validateTunnel(m.tunnel, m.key, m.spec);
+              await this.tunnels.open(t.id, t.key, t.spec);
+              result = this.tunnels.list().find((x) => x.id === t.id) ?? null;
+              break;
+            }
+            case "closeTunnel":
+              if (typeof m.tunnel !== "string") throw new Error("Invalid tunnel id");
+              await this.tunnels.close(m.tunnel);
+              break;
             case "checkPaths":
               if (typeof m.directory !== "string" || typeof m.javaPath !== "string" || m.directory.length > 4096 || m.javaPath.length > 4096) throw new Error("Invalid runtime paths");
               result = await this.agent.checkPaths(m.directory, m.javaPath);
@@ -308,6 +330,8 @@ export class RuntimeService {
     socket.once("close", () => {
       clearTimeout(deadline);
       this.broadcasts.delete(broadcast);
+      this.tunnels.off("line", tunnelLine);
+      this.tunnels.off("exit", tunnelExit);
       for (const release of watches.values()) release();
       // A dashboard crash during a live backup must not leave Minecraft autosave disabled.
       for (const id of pausedSaves) if (this.agent.isRunning(id)) void this.agent.send(id, "save-on").catch(() => undefined);
@@ -324,7 +348,8 @@ export class RuntimeService {
     for (const peer of this.peers) peer.destroy();
     const closed = this.server.listening ? new Promise<void>((resolve) => this.server.close(() => resolve())) : Promise.resolve();
     try {
-      await this.agent.shutdown(timeoutMs);
+      // Players stay connected until their server has saved and stopped.
+      await this.agent.shutdown(timeoutMs).finally(() => this.tunnels.shutdown());
       if (this.initialized) await this.persist();
     } finally {
       await closed;
