@@ -8,6 +8,17 @@ import { spawn } from "node:child_process";
 const tab = (page: import("@playwright/test").Page, name: string) => page.getByRole("navigation", { name: "Server sections" }).getByRole("link", { name: new RegExp("^" + name) });
 const shot = (name: string) => ({ path: `test-results/screens/${name}.png`, fullPage: true });
 
+/** Signs in through the API and leaves the session where the dashboard keeps it: the cookie alone is not enough. */
+async function signIn(page: import("@playwright/test").Page) {
+  const state = await (await page.request.get("/api/auth/state")).json();
+  const login = await page.request.post(state.setupRequired ? "/api/auth/setup" : "/api/auth/login", { data: { username: "owner", password: "e2e-password-123" } });
+  expect(login.ok()).toBe(true);
+  const { csrfToken } = await login.json();
+  await page.goto("/login/");
+  await page.evaluate((token) => localStorage.setItem("cp-session", token), csrfToken);
+  return { "x-csrf-token": csrfToken as string };
+}
+
 /**
  * The primary success path: set up CraftPanel, create a real Vanilla server
  * through the wizard, accept the EULA, start it, send a console command,
@@ -154,9 +165,7 @@ test("application backup schedules can be created, run, paused and removed", asy
     const response = await page.request.get("/api/auth/state");
     return Number(response.headers()["x-ratelimit-remaining"] ?? 0);
   }, { timeout: 70_000, intervals: [1000] }).toBeGreaterThan(400);
-  const state = await (await page.request.get("/api/auth/state")).json();
-  const login = await page.request.post(state.setupRequired ? "/api/auth/setup" : "/api/auth/login", { data: { username: "owner", password: "e2e-password-123" } });
-  expect(login.ok()).toBe(true);
+  await signIn(page);
   await page.goto("/settings/?tab=backups");
   await page.getByRole("button", { name: "Add schedule", exact: true }).click();
   const editor = page.getByRole("dialog");
@@ -211,19 +220,17 @@ test("application backup schedules can be created, run, paused and removed", asy
 
 test("an encrypted backup restores through first-run setup and signs in with the old account", async ({ page, browser }) => {
   const phrase = "e2e-archive-passphrase-123";
-  const state = await (await page.request.get("/api/auth/state")).json();
-  const login = await page.request.post(state.setupRequired ? "/api/auth/setup" : "/api/auth/login", { data: { username: "owner", password: "e2e-password-123" } });
-  expect(login.ok()).toBe(true);
+  const headers = await signIn(page);
   await page.goto("/settings/?tab=backups");
   await page.getByRole("switch", { name: "Include server files and worlds", exact: true }).click();
   await page.getByRole("switch", { name: "Encrypt this application backup", exact: true }).click();
   await page.getByLabel("Backup passphrase", { exact: true }).fill(phrase);
   await page.getByLabel("Confirm passphrase", { exact: true }).fill(phrase);
-  const previous = new Set((await (await page.request.get("/api/app-backups")).json()).backups.map((backup: { filename: string }) => backup.filename));
+  const previous = new Set((await (await page.request.get("/api/app-backups", { headers })).json()).backups.map((backup: { filename: string }) => backup.filename));
   await page.getByRole("button", { name: "Create backup", exact: true }).click();
   let filename = "";
   await expect.poll(async () => {
-    const backups = await (await page.request.get("/api/app-backups")).json();
+    const backups = await (await page.request.get("/api/app-backups", { headers })).json();
     expect(backups.progress.error).toBeNull();
     filename = backups.backups.find((backup: { filename: string }) => !previous.has(backup.filename))?.filename ?? "";
     return !backups.progress.running && !!filename;

@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { canAccess, serverRole, type CurrentUser, type Permission, type Role } from "@craftpanel/shared";
-import { api, setCsrfToken } from "./api";
+import { api, sessionToken, setCsrfToken } from "./api";
 
 export interface AuthState {
   setupRequired: boolean;
@@ -19,7 +19,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const q = useQuery({
     queryKey: ["auth"],
     queryFn: async () => {
+      const asked = sessionToken();
       const s = await api.get<AuthState>("/api/auth/state");
+      // Someone signed in meanwhile (here or in another tab): this answer is about the time before and must not end that session.
+      if (sessionToken() !== asked) return api.get<AuthState>("/api/auth/state");
       setCsrfToken(s.csrfToken);
       return s;
     },
