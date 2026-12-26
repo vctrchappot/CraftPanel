@@ -264,7 +264,9 @@ Linux run (WSL 2): `deploy/install-linux.sh` + systemd service, update by re-run
 
 **Backups**: ✅ manual, ✅ scheduled (run-now verified), retention 🟡, configurable destination 🟡, ✅ verification, ✅ restore, 🧪 zip-slip/symlink/zip-bomb protection.
 
-**Networking**: ✅ LAN address detection and copyable addresses, ✅ local port diagnostics, 🟡 public IP and CGNAT check, 🟡 DuckDNS updater, ⏳ tunnel providers (interface only), ⏳ UPnP (intentionally not automatic).
+**Networking**: ✅ LAN address detection and copyable addresses, ✅ local port diagnostics, 🟡 public IP and CGNAT check, 🟡 DuckDNS updater, ⏳ UPnP (intentionally not automatic).
+
+**Internet tunnels** (2026-12-26, macOS arm64): ✅ temporary Pinggy link (real Paper 1.21.4 answers a server list ping through the public address; dead after closing; `scripts/real-tests/tunnels.mjs`), ✅ playit.gg claim code registered with the real service, ✅ playit agent 2.1.1 downloaded, checksum-verified, started, a rejected key reported and the agent ended on unlink, ✅ Network tab in Chromium at 1440 and 390 px. 🧪 playit.gg linking, tunnel creation, adoption, port changes, switching off with a kept address, refusals and permissions (scripted playit.gg API and agent). 🟡 An approved playit.gg account end to end (`LINK_PLAYIT=1`), tunnels on installed Linux and Windows services, the Tailscale, ngrok and VPS guides, a tunnel's 60-minute end. Known limit: tunnels run in the dashboard process, so their players are disconnected when it restarts.
 
 **Automation**: ✅ cron schedules with presets and next-run preview, run history, 🧪 de-duplication (one timer per job, unique run slot per minute, no overlap).
 
@@ -298,4 +300,4 @@ Linux run (WSL 2): `deploy/install-linux.sh` + systemd service, update by re-run
 
 ## Planned
 
-Bedrock Dedicated Server adapter, S3-compatible backup storage, tunnel provider integrations, remote runtime agents for multiple hosts, container-based isolation, i18n (German first). See [ROADMAP.md](ROADMAP.md).
+Bedrock Dedicated Server adapter, S3-compatible backup storage, remote runtime agents for multiple hosts, container-based isolation, i18n (German first). See [ROADMAP.md](ROADMAP.md).

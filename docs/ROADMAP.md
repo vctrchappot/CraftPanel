@@ -10,6 +10,7 @@ Where CraftPanel stands and what comes next. For what is implemented and how it 
 
 - **Persistent monitoring and recoverable background jobs: done (2026-11-28, shipped in 1.2.0 and 1.3.0).** Next in this track: authenticated remote agents (`RuntimeAgent` over the network) and several hosts in one dashboard.
 
+- **Internet tunnels: built, unreleased (2026-12-26).** playit.gg and Pinggy built in, guides for port forwarding, Tailscale, ngrok and an own VPS. Open: one run with an approved playit.gg account (`LINK_PLAYIT=1 … tunnels.mjs`) and on installed services before the next release; then mention it on the website's home page and friends guide. Next ideas are under "Later".
 - **Open verification gaps** (not blockers, listed honestly in STATUS.md): an actual Windows host shutdown on a disposable VM; dashboard-triggered updates and concurrent installers on Windows; the `curl | sudo bash` / `irm | iex` path on a physical Pi and a small VPS.
 - **Application backup and host moves: all three stages done (2026-11-17).** Complete and scheduled archives, retention/failure alerts, optional passphrase encryption and server-backup history, and first-run upload restoration. Verified with real Paper into installed Linux x64/ARM64 and Windows services; browser tests pass on both Linux architectures. Later: S3/USB destinations and pull-based moves. See STATUS.md.
 - **Per-server isolation and resource limits: done (2026-11-16)**, with one accepted gap (section below). Order: Linux isolation (done 2026-11-12) and Linux limits (done 2026-11-13), both verified on an installed Ubuntu service, and Windows limits (done 2026-11-13, verified with a dev-style runtime) and Windows isolation (done 2026-11-15, restricted token per server); the Linux real evidence and the upgrade from 1.0.0 are done (2026-11-16, in CI on x64 and ARM64); the Windows follow-ups and the installed-service evidence followed the same day. The application-backup stages below are complete too. Running the installers on a physical Pi and a small VPS and announcing (step 1) needs hardware and can happen in parallel. Bedrock, Pi/VPS measurements and the Velocity open points (step 4) remain planned.
@@ -164,7 +165,16 @@ The biggest step for "run it on a Pi or VPS": no pnpm, no build on the target ma
 
 ### Later
 - Several machines in one dashboard (remote agents; the `RuntimeAgent` interface already exists, only `LocalAgent` is implemented).
-- Optional hosted tunnel so servers are reachable without port forwarding.
+- More ways into a server, after playit.gg and Pinggy (built in since 2026-12-26), most useful first:
+  - Tunnel processes owned by the runtime instead of the dashboard, so tunnel players stay connected through dashboard restarts and updates (today they are disconnected; needs a runtime protocol change).
+  - Real player addresses through tunnels (PROXY protocol v2: playit.gg supports it, Paper and Velocity accept it), so IP bans work.
+  - Own relay as a built-in provider: SSH reverse tunnel to a VPS with a key CraftPanel creates, started and watched like the others.
+  - Automatic port forwarding through UPnP/NAT-PMP as an explicit choice with a lease that ends with the server.
+  - Tailscale detection: sign-in state, device name and share link in the guide.
+  - e4mc for Fabric and NeoForge servers (one-click install from Modrinth, address read from the log).
+  - ngrok built in with an authtoken; low priority, TCP needs a payment method.
+  - Bedrock players (UDP) once Geyser or Bedrock servers are supported.
+  - Not planned: Cloudflare Tunnel (players would need cloudflared) and the public bore.pub relay (its domain did not resolve on 2026-12-26 after repeated outages).
 - Per-server process isolation (systemd sandboxing, later containers).
 
 ### Website: motion on phones (done 2026-11-15, one gap)

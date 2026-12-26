@@ -1,6 +1,6 @@
 ---
 title: Letting players join
-description: Local network, port forwarding, CGNAT, VPNs and dynamic DNS.
+description: Local network, playit.gg and other tunnels, port forwarding, CGNAT, VPNs and dynamic DNS.
 sidebar:
   order: 7
 ---
@@ -19,7 +19,41 @@ Players on your Wi-Fi or LAN join with the local address from the server's **Con
 
 ## Over the internet
 
-The server's **Network** tab guides you through it and runs diagnostics.
+Open the server's **Network** tab and pick a way under **Play over the internet**. Each one shows its steps and the commands with your server's port filled in.
+
+| Way | Good for | You need |
+| --- | --- | --- |
+| **playit.gg** (recommended) | A permanent address without touching the router | A free playit.gg account |
+| **Quick link** | A test or one evening | Nothing; ends after 60 minutes |
+| **Port forwarding** | The lowest delay, no third party | Access to your router and a public IPv4 address |
+| **Tailscale** | A fixed group of friends | The app on every player's computer |
+| **ngrok** | People who already use it | An account with a payment method |
+| **Own VPS** | Your own relay and domain | A small Linux server |
+
+<Aside type="caution">
+Anyone with the address can try to join. Keep online mode on and use the whitelist if only friends should play. Only the game port should be reachable from the internet, never the dashboard.
+</Aside>
+
+### playit.gg
+
+1. In the Network tab, choose **playit.gg** and click **Link playit.gg**. The owner does this once for all servers.
+2. Open the page, sign in or continue as a guest, and approve CraftPanel.
+3. Click **Turn on**. CraftPanel downloads the playit agent, creates the tunnel and shows the address.
+4. Send your friends the address. It stays the same, also after turning the tunnel off and on again.
+
+**Remove tunnel** deletes it at playit.gg; a new one gets a different address. If you move CraftPanel to another computer with an application backup, the link moves along: don't run both computers at the same time.
+
+### Quick link
+
+Choose **Quick link** and click **Open link**. CraftPanel connects to [Pinggy](https://pinggy.io) over SSH and shows a temporary address. The free service ends it after 60 minutes, and the next link has a new address. The address contains your public IP address.
+
+### Good to know about tunnels
+
+- Every player appears with this computer's own IP address. Ban by name; an IP ban would lock out everyone who uses the tunnel.
+- playit.gg tunnels and quick links belong to the dashboard. When CraftPanel restarts or updates, players who joined through one are disconnected; playit.gg comes back by itself, a quick link has to be opened again. Players on the local network or a forwarded port stay connected.
+- Behind a Velocity proxy, open the tunnel on the proxy.
+
+### Port forwarding
 
 1. **Port forwarding.** In your router, forward the game port (TCP) to the CraftPanel machine's local address. Give that machine a fixed local IP first.
 2. **Public address.** Players use your public IP. The Network tab can look it up when you click the check.
@@ -29,13 +63,10 @@ The server's **Network** tab guides you through it and runs diagnostics.
 
 Many internet providers share one public IP between customers. Then port forwarding can't work, and the Network tab says so. Options:
 
+- Use playit.gg or another tunnel from the Network tab.
 - Ask your provider for a public IPv4 address (often free or cheap).
 - Use a VPN such as [Tailscale](https://tailscale.com) and let friends join the tailnet.
 - Host on a small VPS instead.
-
-<Aside type="caution">
-Only the game port should be reachable from the internet. Never forward the dashboard port.
-</Aside>
 
 ## VPN for friends
 

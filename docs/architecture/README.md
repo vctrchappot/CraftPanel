@@ -22,7 +22,7 @@ Browser ──HTTP/WS──▶ Control API ──▶ RuntimeClient ──local I
 | `packages/minecraft-providers` | `ServerProvider` adapters (Vanilla, Paper, Purpur, Fabric, NeoForge), Mojang/Paper/Purpur/Fabric/NeoForge metadata, Log4Shell mitigation per version, verified downloads with a trusted-host allowlist, Java detection/installation (Adoptium), gamerule detection via Mojang's data generator, Modrinth plugin and Fabric mod search/install/update, Mojang profile lookup. |
 | `packages/config` | Lossless `server.properties` parser/serializer and the settings catalog (groups, types, help, restart flags). |
 | `packages/backup` | Zip creation with progress and SHA-256, CRC verification, safe extraction (zip-slip, symlink and zip-bomb protection), `BackupStorage` abstraction (local today, S3-compatible later). |
-| `packages/network` | LAN address detection, port checks, WAN/CGNAT diagnostics, DDNS providers (DuckDNS), `TunnelProvider` interface. |
+| `packages/network` | LAN address detection, port checks, WAN/CGNAT diagnostics, DDNS providers (DuckDNS), playit.gg API client and Pinggy SSH arguments. The tunnel processes are run by `apps/api/src/services/tunnels.ts`. |
 | `packages/scheduler` | Cron validation and a de-duplicating in-process scheduler (croner). |
 
 ## Key design decisions
