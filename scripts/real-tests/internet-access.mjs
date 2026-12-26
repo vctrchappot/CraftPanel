@@ -3,6 +3,7 @@
 //   ips      Paper sees the visitor's real address through Pinggy, and refuses connections without it
 //   vps      a relay over SSH; a private sshd on this machine plays the own server (needs /usr/sbin/sshd)
 //   e4mc     a Fabric server gets an address from the e4mc mod and answers on it
+//   minekube Paper and Velocity get an address from Minekube Connect, keep it, and answer on it
 //   bedrock  Geyser and Floodgate start on Paper, Fabric and Velocity and Geyser listens for Bedrock players
 // Nothing asks a router for a port: that would change the network this runs in.
 import { execFileSync, spawn } from "node:child_process";
@@ -14,7 +15,7 @@ import path from "node:path";
 import { client } from "./client.mjs";
 import { knock, ping } from "./minecraft.mjs";
 
-const [base, only = "survive,ips,vps,e4mc,bedrock", firstPort = "25700"] = process.argv.slice(2);
+const [base, only = "survive,ips,vps,e4mc,minekube,bedrock", firstPort = "25700"] = process.argv.slice(2);
 const parts = new Set(only.split(","));
 const c = client(base);
 let port = Number(firstPort);
@@ -75,6 +76,9 @@ if (parts.has("survive")) {
   assert.equal((await tunnels(paper.id)).pinggy.address, address);
   assert.equal(lost, false, "the open connection ended");
   assert.match((await ping(address)).version.name, /Paper/);
+  const tested = await c.call("POST", `/api/servers/${paper.id}/tunnels/test`, { provider: "pinggy" });
+  assert.ok(tested.ok, JSON.stringify(tested));
+  console.log(`ok: Test address reaches Paper through Pinggy in ${tested.latencyMs} ms`);
   player.destroy();
   await put(paper.id, "pinggy", { enabled: false });
   await until("closed", () => ping(address).then(() => false, () => true));
@@ -144,6 +148,27 @@ if (parts.has("e4mc")) {
   const seen = await until("answer through e4mc", () => ping(address), 60_000);
   console.log(`ok: ${seen.version.name} answers through e4mc`);
   await c.stop(s.id);
+}
+
+if (parts.has("minekube")) {
+  const newest = [await c.call("GET", "/api/catalog/velocity/versions")].map((v) => (v.versions ?? v)[0]).map((v) => v.id ?? v.version ?? v)[0];
+  for (const [software, mcVersion] of [["paper", "1.21.4"], ["velocity", newest]]) {
+    const s = await server({ name: `Connect ${software}`, software, mcVersion, memoryMb: 1536, onlineMode: true });
+    await put(s.id, "minekube", { enabled: true });
+    let before = null;
+    for (let run = 0; run < 2; run++) {
+      await c.start(s.id);
+      const address = await online(s.id, "minekube", 60_000);
+      assert.match(address, /\.play\.minekube\.net$/);
+      assert.equal(address, before ?? address, "the address changed");
+      before = address;
+      // Minekube answers from a copy later on, but for a new address the first answer can only come from the server.
+      if (!run) await until("the server's own answer", async () => (await ping(address)).version.name.toLowerCase().includes(software), 30_000);
+      const seen = await until("a good test", async () => { const r = await c.call("POST", `/api/servers/${s.id}/tunnels/test`, { provider: "minekube" }); return r.ok && r; }, 30_000);
+      if (run) console.log(`ok: ${software} ${mcVersion} answers through Minekube Connect ("${seen.message}"), same address after a restart`);
+      await c.stop(s.id);
+    }
+  }
 }
 
 if (parts.has("bedrock")) {
