@@ -277,6 +277,7 @@ Linux run (WSL 2): `deploy/install-linux.sh` + systemd service, update by re-run
 - **e4mc**: ✅ Fabric 1.21.4 answers through its e4mc address. 🟡 NeoForge.
 - **Minekube Connect**: ✅ installed by the toggle on Paper 1.21.4 and Velocity 4.4.1, the server's own answer arrives through its address, same address after a restart. 🟡 A player joining, Bedrock players, Purpur.
 - **Test address**: ✅ reaches Paper through Pinggy. 🧪 No answer, a different server answering. Minekube answers for a stopped server from a copy, so there the result says that only joining proves it.
+- **Check from outside**: ✅ mcstatus.io sees Paper 1.21.4 through Pinggy with version and players; a closed port is reported as not reachable by mcstatus.io and mcsrvstat.us. 🧪 Refusals and pauses, disagreeing and outdated answers, another server at the address, private addresses. 🟡 An open port forwarding, a DuckDNS name.
 - **Tailscale**: ✅ status on macOS. 🧪 Other states, device list, sign-in link and expiry. 🟡 Signing in through the button, Linux and Windows.
 - **Bedrock players**: ✅ Geyser and Floodgate start on Paper 1.21.4, Fabric 26.4.1 and Velocity 4.4.1 and Geyser's signaling answers on its port. 🟡 A real Bedrock client joining, NeoForge.
 - ✅ Network tab in Chromium at 1440 and 390 px, without 404s from preloading.

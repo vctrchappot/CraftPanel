@@ -69,6 +69,7 @@ CraftPanel administers processes and files on the host. Whoever controls an Owne
 - **Minekube Connect** routes players through Minekube, which checks their Minecraft accounts in the server's place and lists the server in its public browser (hiding it needs a paid plan). For it CraftPanel switches off the signed chat requirement and Bukkit's connection throttle. The plugin's token stays in the server's folder.
 - An address from e4mc or Minekube Connect is accepted only from its own log line and only under `e4mc.link` or `play.minekube.net`, so chat can't plant another one.
 - **Test address** contacts only an address the server already has, never one from the request. The "something else" address is free text from someone with `network.manage`, so they can make CraftPanel connect to a host and port of their choice; they learn only whether a Minecraft server answers there.
+- **Check from outside** sends the chosen address to mcstatus.io and, if that says no or can't be reached, to mcsrvstat.us; checking the public IP address looks it up at api.ipify.org first. Only on a click, only for addresses the server has, never for private ones. The services see this computer's IP address, may show the result on their public pages, and their answers are treated as untrusted text.
 - Tailscale's sign-in link is shown to owners only and accepted only from `login.tailscale.com`, because whoever opens it adds this computer to their network.
 
 ## Known limitations (be aware)

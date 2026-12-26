@@ -37,7 +37,16 @@ Open the server's **Network** tab and pick a way under **Play over the internet*
 Anyone with the address can try to join. Keep online mode on and use the whitelist if only friends should play. Only the game port should be reachable from the internet, never the dashboard.
 </Aside>
 
-Once an address is open, **Test address** checks whether your server answers there. The check runs on the CraftPanel computer, and many routers don't let you reach your own public address from inside, so with port forwarding a failed test can be a false alarm.
+Once an address is open, **Test address** checks whether your server answers there. The test starts on the CraftPanel computer, and many routers don't let you reach your own public address from inside, so with port forwarding a failed test can be a false alarm. **Check from outside** settles it.
+
+### Check from outside
+
+At the top of the Network tab, **Check from outside** lets independent services on the internet look for your server, as a friend's game would. Pick an address and click **Check now**. For port forwarding you did yourself, pick your public IP address or your DuckDNS name.
+
+- CraftPanel asks [mcstatus.io](https://mcstatus.io). If that says no or can't be reached, it asks [mcsrvstat.us](https://mcsrvstat.us) for a second opinion.
+- The services repeat an answer for one to five minutes. The result shows when they really asked and when a new answer is possible.
+- They get the address you check, and only when you click.
+- The check covers Java Edition, not the Bedrock address.
 
 ### playit.gg
 
