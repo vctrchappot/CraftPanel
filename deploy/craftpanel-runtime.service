@@ -34,6 +34,12 @@ ProtectKernelModules=true
 # so the cgroup filesystem must stay writable for it (no ProtectControlGroups).
 Delegate=memory cpu pids
 LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+ProtectKernelLogs=true
+ProtectHostname=true
 # Files are shared with the game account through its group, never with others.
 UMask=0007
 

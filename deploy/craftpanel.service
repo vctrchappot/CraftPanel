@@ -38,6 +38,14 @@ ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+ProtectKernelLogs=true
+ProtectHostname=true
+# The dashboard needs no privileges. A port below 1024 is the only one a drop-in may add (AmbientCapabilities=).
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 # Server files are shared with each server's game account through its group.
 UMask=0007
 

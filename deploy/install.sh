@@ -54,6 +54,10 @@ die() {
   exit 1
 }
 
+# Everything below the data folder belongs to CraftPanel's account, which could put a link there. Whatever has to touch
+# it runs as that account, so a link leads nowhere the account couldn't go itself.
+as_service() { (cd / && exec runuser -u "$SERVICE_USER" -- "$@"); }
+
 json_str() {
   local s=${1//\\/\\\\}
   s=${s//\"/\\\"}
@@ -95,6 +99,7 @@ main() {
   [[ $(uname -s) == Linux ]] || die "This installer is for Linux." "On Windows use install.ps1; on macOS see the README."
   [[ $EUID -eq 0 ]] || die "Please run it with sudo." "curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo bash"
   [[ -d /run/systemd/system ]] || die "systemd is not running on this machine." "CraftPanel installs as a systemd service. Without systemd, download the release and start it with: node apps/api/dist/index.js --profile lan"
+  command -v runuser >/dev/null || die "runuser is required (install util-linux)."
   command -v flock >/dev/null || die "flock is required (install util-linux)."
   exec 9>/run/lock/craftpanel-install.lock
   flock -n 9 || die "Another CraftPanel install or update is already running."
@@ -107,7 +112,7 @@ main() {
 
   if $from_dashboard; then
     # The request file lives in CraftPanel's own data folder: remove it (never follow it) and ignore its content.
-    rm -rf "$UPDATE_DIR/requested"
+    as_service rm -rf -- "$UPDATE_DIR/requested"
     trap 'write_result $?' EXIT
     version="" archive="" port="" checkout=""
     echo "${D}Update requested from the dashboard on $(date '+%Y-%m-%d %H:%M:%S')${N}"
@@ -197,7 +202,7 @@ main() {
   systemctl is-enabled --quiet craftpanel-runtime 2>/dev/null && runtime_enabled=true
   if $runtime_was_active; then
     local identity running_hash
-    identity=$(CRAFTPANEL_DATA_DIR="$effective_data" "$node" "$INSTALL_DIR/apps/api/dist/runtime.js" --status) || die "Cannot verify the running runtime; nothing was stopped."
+    identity=$(as_service env CRAFTPANEL_DATA_DIR="$effective_data" "$node" "$INSTALL_DIR/apps/api/dist/runtime.js" --status) || die "Cannot verify the running runtime; nothing was stopped."
     running_hash=$("$node" -p 'JSON.parse(process.argv[1]).build' "$identity")
     [[ $runtime_hash == "$running_hash" ]] && runtime_changed=false
   elif [[ -f $INSTALL_DIR/apps/api/dist/runtime-manifest.json ]] && [[ $("$node" -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).sha256' "$INSTALL_DIR/apps/api/dist/runtime-manifest.json") == "$runtime_hash" ]]; then
@@ -214,7 +219,7 @@ NODE
     fi
     $allow_runtime_restart || die "This release changes the Minecraft runtime (or migrates a legacy installation). Running game servers must save and stop." "Review the affected servers in the dashboard, or rerun with --allow-runtime-restart during maintenance. Nothing was stopped."
   fi
-  rm -f "$effective_data/runtime/update-approval.json"
+  if id -u "$SERVICE_USER" >/dev/null 2>&1 && [[ -d $effective_data ]]; then as_service rm -f -- "$effective_data/runtime/update-approval.json"; fi
 
   # ---- install ----------------------------------------------------------------------------
   step "Installing CraftPanel v$version to $INSTALL_DIR…"
@@ -408,7 +413,7 @@ prune_recovery_points() {
 # Lets the dashboard start updates without giving CraftPanel any extra rights: it may only create
 # a file in its own data folder; this root unit then runs update.sh, which verifies the release.
 install_update_units() {
-  install -d -o "$SERVICE_USER" -g "$SERVICE_USER" -m 750 "$UPDATE_DIR"
+  as_service mkdir -p -m 750 -- "$UPDATE_DIR"
   install -d -o root -g "$SERVICE_USER" -m 750 "$LOG_DIR"
   cat >"$UPDATE_UNIT" <<EOF
 # Installed by the CraftPanel installer. Runs an update that was requested from the dashboard.
@@ -610,9 +615,11 @@ print_summary() {
   fi
   info "On this machine  $scheme://127.0.0.1:$port"
   sleep 1
-  if [[ -f $DATA_DIR/setup-token.txt ]]; then
+  local token
+  token=$(as_service cat -- "$DATA_DIR/setup-token.txt" 2>/dev/null || true)
+  if [[ $token =~ ^[A-Za-z0-9_-]{8,64}$ ]]; then
     echo
-    info "Setup token  ${B}$(cat "$DATA_DIR/setup-token.txt")${N}  ${D}(needed once to create the owner account)${N}"
+    info "Setup token  ${B}$token${N}  ${D}(needed once to create the owner account)${N}"
   fi
   echo
   info "${D}Update:   sudo $INSTALL_DIR/update.sh${N}"

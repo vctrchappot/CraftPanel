@@ -170,7 +170,8 @@ function Install-CraftPanel {
       if ($LASTEXITCODE -ne 0) { Fail "Could not protect runtime service control." }
       & icacls.exe $DataDir /inheritance:r /grant:r "*${sid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${account}:(OI)(CI)M" | Out-Null
       if ($LASTEXITCODE -ne 0) { Fail "Could not protect the runtime data directory." }
-      & icacls.exe $Root /grant "${account}:(OI)(CI)RX" | Out-Null
+      # Like the data directory: a folder outside the profile would inherit write access for every user of this computer.
+      & icacls.exe $Root /inheritance:r /grant:r "*${sid}:(OI)(CI)F" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "${account}:(OI)(CI)RX" | Out-Null
       if ($LASTEXITCODE -ne 0) { Fail "Could not grant runtime access to its program files." }
       $nodeDir = Split-Path -Parent ([IO.Path]::GetFullPath($node))
       # StartsWith, not -like: paths may legitimately contain wildcard characters such as [ ].
