@@ -2,15 +2,15 @@ import { execFile, type spawn } from "node:child_process";
 import path from "node:path";
 import { paperProxyProtocol, velocityProxyProtocol } from "@craftpanel/config";
 import type { Database } from "@craftpanel/database";
-import { parseTailscaleStatus, tailscaleCommands, vpsSetupScript, type TailscaleState, type VpsConfig } from "@craftpanel/network";
-import { conflict, SOFTWARE_INFO, type PublicAddress, type ServerTunnels, type TunnelProviderId } from "@craftpanel/shared";
+import { parseTailscaleStatus, pingMinecraft, tailscaleCommands, vpsSetupScript, type TailscaleState, type VpsConfig } from "@craftpanel/network";
+import { conflict, SOFTWARE_INFO, type PublicAddress, type ServerTunnels, type TunnelProviderId, type TunnelTest } from "@craftpanel/shared";
 import { SYSTEM_ACTOR, type ActivityService, type Actor } from "../activity";
 import type { GameService } from "../game";
 import { paperHasGlobalConfig, type ProxyService } from "../proxy";
 import type { ServerService } from "../servers";
 import type { SettingsService } from "../settings";
+import { AddonTunnels, type AddonTunnel } from "./addon";
 import { BedrockService } from "./bedrock";
-import { E4mcService } from "./e4mc";
 import { PlayitTunnels } from "./playit";
 import { target, TunnelStore, type ServerRow, type TunnelDeps, type TunnelRow } from "./shared";
 import { SshTunnels, type SshProvider } from "./ssh";
@@ -32,6 +32,7 @@ export interface TunnelOverrides {
   /** Whether a public port answers. */
   probe?: (host: string, port: number) => Promise<boolean>;
   tailscale?: () => Promise<TailscaleState | null>;
+  ping?: typeof pingMinecraft;
 }
 
 const LABELS: Record<Exclude<TunnelProviderId, "manual">, string> & { manual: string } = {
@@ -41,6 +42,7 @@ const LABELS: Record<Exclude<TunnelProviderId, "manual">, string> & { manual: st
   vps: "Internet (own server)",
   upnp: "Internet (your router)",
   e4mc: "Internet (e4mc, until the next restart)",
+  minekube: "Internet (Minekube Connect)",
   manual: "Internet (own tunnel)",
 };
 const PAPER_GLOBAL = "config/paper-global.yml";
@@ -51,7 +53,7 @@ export class TunnelService {
   readonly ssh: SshTunnels;
   readonly upnp: PortMapper;
   readonly bedrock: BedrockService;
-  readonly e4mc: E4mcService;
+  readonly addons: AddonTunnels;
   private d: TunnelDeps;
   private stopped = true;
   private tailscale: { at: number; value: Promise<TailscaleState | null> } | null = null;
@@ -70,7 +72,7 @@ export class TunnelService {
     this.ssh = new SshTunnels(d, opts);
     this.upnp = new PortMapper(d, opts);
     this.bedrock = new BedrockService(d, game);
-    this.e4mc = new E4mcService(d, game);
+    this.addons = new AddonTunnels(d, game);
     servers.hooks.deleted.push(async (id) => {
       await this.ssh.forget(id);
       await this.playit.forget(id);
@@ -100,7 +102,7 @@ export class TunnelService {
     await this.playit.sync();
     await this.ssh.sync(rows);
     this.upnp.sync(rows);
-    await this.e4mc.sync(rows);
+    await this.addons.sync(rows);
     await this.d.processes.closeUnclaimed();
   }
 
@@ -125,7 +127,7 @@ export class TunnelService {
   private async beforeStart(row: ServerRow) {
     let t = await this.d.store.row(row.id);
     if (!t) return;
-    if (t.e4mcAddress) await this.d.store.save(row.id, { e4mcAddress: null });
+    await this.addons.beforeStart(row, t);
     if (t.bedrockPort) await this.bedrock.configure(row, t);
     // The software may have been switched to one that can't read the header; it would refuse every player.
     if (t.realIps && this.realIpsUnsupported(row)) {
@@ -147,11 +149,12 @@ export class TunnelService {
   async view(row: ServerRow, opts: { mayLink: boolean }): Promise<ServerTunnels> {
     const t = await this.d.store.row(row.id);
     const s = await this.d.settings.get();
-    const [proxy, props, bedrock, e4mc, account, key, tailscale] = await Promise.all([
+    const [proxy, props, bedrock, e4mc, minekube, account, key, tailscale] = await Promise.all([
       this.d.proxies.proxyOf(row.id),
       this.d.servers.sandbox(row).readTextIfExists("server.properties").catch(() => null),
       this.bedrock.enabled(row),
-      this.e4mc.status(row, t),
+      this.addons.status("e4mc", row, t),
+      this.addons.status("minekube", row, t),
       this.playit.account(opts.mayLink),
       this.ssh.key(),
       this.tailscaleStatus(),
@@ -162,11 +165,13 @@ export class TunnelService {
     return {
       playit: { ...this.playit.status("java", t), exists: !!t?.playitTunnelId, account },
       pinggy: { ...pinggy, expiresAt },
-      ngrok: plain("ngrok"),
+      ngrok: { ...plain("ngrok"), reserved: t?.ngrokAddress ?? null },
       vps: { ...plain("vps"), port: await this.ssh.publicPort(row), config: s.tunnelVps },
       upnp: this.upnp.status(t),
-      tailscale,
+      // Whoever opens the sign-in link decides whose network this computer joins.
+      tailscale: tailscale && { ...tailscale, loginUrl: opts.mayLink ? tailscale.loginUrl : null },
       e4mc,
+      minekube,
       bedrock: {
         unsupported: this.bedrock.unsupported(row),
         enabled: bedrock,
@@ -193,7 +198,8 @@ export class TunnelService {
       ["ngrok", online(this.ssh.status("ngrok", id))],
       ["pinggy", online(this.ssh.status("pinggy", id))],
       ["upnp", online(this.upnp.status(t))],
-      ["e4mc", this.e4mc.address(id, t)],
+      ["e4mc", this.addons.address("e4mc", id, t)],
+      ["minekube", this.addons.address("minekube", id, t)],
       ["manual", t?.manualAddress ?? null],
     ];
     return open.flatMap(([provider, address]) => (address ? [{ provider, address, label: LABELS[provider] }] : []));
@@ -207,9 +213,45 @@ export class TunnelService {
 
   // ---- changes -------------------------------------------------------------
 
-  async setSsh(provider: SshProvider, row: ServerRow, enabled: boolean, actor: Actor, port?: number) {
+  async setSsh(provider: SshProvider, row: ServerRow, enabled: boolean, actor: Actor, o: { vpsPort?: number; ngrokAddress?: string } = {}) {
     if (enabled && provider !== "pinggy") await this.requireNoRealIps(row);
-    await this.ssh.set(provider, row, enabled, actor, port);
+    await this.ssh.set(provider, row, enabled, actor, o);
+  }
+
+  async setAddon(id: AddonTunnel, row: ServerRow, enabled: boolean, actor: Actor) {
+    if (enabled) await this.requireNoRealIps(row);
+    await this.addons.set(id, row, enabled, actor);
+  }
+
+  /** Asks for the server at its public address, out through the internet and back, as a player's game does. */
+  async test(row: ServerRow, provider: TunnelProviderId): Promise<TunnelTest> {
+    const address = (await this.publicAddresses(row.id)).find((a) => a.provider === provider)?.address;
+    if (!address) throw conflict("There is no address to test yet");
+    if (this.d.servers.agent.status(row.id) !== "running") return { ok: false, latencyMs: null, message: "The server isn't running", hint: "Start it, then test again." };
+    const ping = this.opts.ping ?? pingMinecraft;
+    try {
+      // Some services answer themselves when they can't reach the server, so its own answer is the yardstick. An own
+      // address may lead through a proxy, which answers differently for good reason.
+      const [r, own] = await Promise.all([ping(address), provider === "manual" ? null : ping(`127.0.0.1:${row.port}`).catch(() => null)]);
+      if (own && own.version !== r.version) {
+        return { ok: false, latencyMs: null, message: `Something else answers at ${address}`, hint: "The service answers, but not with this server. Wait a minute and test again. If it stays like this, restart the server." };
+      }
+      // Minekube keeps showing a server's last answer for a while, even when it has stopped.
+      if (provider === "minekube") return { ok: true, latencyMs: null, message: `Minekube shows this server at ${address}`, hint: "Minekube answers from its own copy, so only joining proves that the connection works right now." };
+      return { ok: true, latencyMs: r.latencyMs, message: `The server answers at ${address}`, hint: null };
+    } catch {
+      return {
+        ok: false,
+        latencyMs: null,
+        message: `No Minecraft server answers at ${address}`,
+        hint:
+          provider === "upnp"
+            ? "Many routers don't let you use your own public address from inside your network. Ask a friend, or try it with a phone's mobile data."
+            : provider === "manual"
+              ? "Check that your tunnel program is running and the address is right."
+              : "A new address can take a minute to work. Try again, and turn it off and on if that doesn't help.",
+      };
+    }
   }
 
   async setUpnp(row: ServerRow, enabled: boolean, actor: Actor) {
@@ -257,7 +299,7 @@ export class TunnelService {
     if (enabled) {
       const why = this.realIpsUnsupported(row);
       if (why) throw conflict("This server can't use real player addresses", why);
-      const others = [t?.ngrokEnabled && "ngrok", t?.vpsEnabled && "your own server", t?.upnpEnabled && "port forwarding", t?.bedrockPort && "Bedrock players"].filter(Boolean);
+      const others = [t?.ngrokEnabled && "ngrok", t?.vpsEnabled && "your own server", t?.upnpEnabled && "port forwarding", t?.bedrockPort && "Bedrock players", (await this.addons.enabled("minekube", row)) && "Minekube Connect"].filter(Boolean);
       if (others.length) throw conflict(`Real player addresses don't work together with ${others.join(" and ")}`, "Turn that off first. They need playit.gg or Pinggy.");
       if (await this.d.proxies.proxyOf(row.id)) throw conflict("This server is behind a proxy", "Switch this on for the proxy instead; it passes the addresses on.");
       await this.d.store.save(row.id, { realIps: true, realIpsBind: row.bindAddress });
@@ -297,7 +339,7 @@ async function askTailscale(): Promise<TailscaleState | null> {
       // The Mac app's program opens the app instead of answering unless it is told to act as the command line client.
       execFile(command, ["status", "--json"], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: { ...process.env, TAILSCALE_BE_CLI: "1" } }, (err, stdout) => resolve((err as NodeJS.ErrnoException | null)?.code === "ENOENT" ? null : stdout)),
     );
-    if (out !== null) return parseTailscaleStatus(out) ?? { state: "stopped", ip: null, name: null, devices: 0, online: 0 };
+    if (out !== null) return parseTailscaleStatus(out) ?? { state: "stopped", ip: null, name: null, devices: 0, online: 0, peers: [], loginUrl: null, expiresAt: null };
   }
   return null;
 }

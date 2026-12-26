@@ -149,7 +149,7 @@ function BedrockAddresses({ server: s, t, port, forwardTarget }: { server: Serve
             </div>
           </>
         ) : (
-          !router && <p>Link playit.gg above, or turn on port forwarding there; it then covers the Bedrock port too. Quick links, ngrok, e4mc and your own server only carry Java players.</p>
+          !router && <p>Link playit.gg above, or turn on port forwarding there; it then covers the Bedrock port too. Quick links, ngrok, e4mc and your own server only carry Java players.{t.minekube && " Minekube Connect brings its own Bedrock support and needs nothing here."}</p>
         )}
         {t.realIps.enabled && (
           <Callout variant="warning" icon={<AlertTriangle />} title="Real IP addresses are on">

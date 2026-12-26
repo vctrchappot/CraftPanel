@@ -9,9 +9,10 @@ import { z } from "zod";
  * - vps: a relay on the person's own server, over SSH.
  * - upnp: CraftPanel asks the home router to forward the port.
  * - e4mc: a Fabric/NeoForge mod that brings its own address.
+ * - minekube: the same for Paper, Purpur and Velocity (Minekube Connect).
  * - manual: an address from something the person runs themselves; CraftPanel only shows it.
  */
-export type TunnelProviderId = "playit" | "pinggy" | "ngrok" | "vps" | "upnp" | "e4mc" | "manual";
+export type TunnelProviderId = "playit" | "pinggy" | "ngrok" | "vps" | "upnp" | "e4mc" | "minekube" | "manual";
 
 /** off, being set up, reachable, or not working (with a message). */
 export type TunnelState = "off" | "starting" | "online" | "error";
@@ -24,6 +25,9 @@ export interface TunnelStatus {
   /** What to do about it. */
   hint: string | null;
 }
+
+/** An add-on in the server that brings its own address. */
+export type AddonTunnelStatus = TunnelStatus & { installed: boolean };
 
 /** The panel-wide link to a playit.gg account. */
 export interface PlayitAccount {
@@ -50,13 +54,15 @@ export interface VpsSettings {
 export interface ServerTunnels {
   playit: TunnelStatus & { account: PlayitAccount; exists: boolean };
   pinggy: TunnelStatus & { expiresAt: number | null };
-  ngrok: TunnelStatus;
+  ngrok: TunnelStatus & { reserved: string | null };
   vps: TunnelStatus & { port: number; config: VpsSettings | null };
   upnp: TunnelStatus;
   /** Tailscale on this computer; null when it isn't installed. */
-  tailscale: { state: "running" | "stopped" | "login" | "starting"; ip: string | null; name: string | null; devices: number; online: number } | null;
+  tailscale: { state: "running" | "stopped" | "login" | "starting"; ip: string | null; name: string | null; devices: number; online: number; peers: { name: string; online: boolean }[]; loginUrl: string | null; expiresAt: number | null } | null;
   /** null: not a Fabric or NeoForge server. */
-  e4mc: (TunnelStatus & { installed: boolean }) | null;
+  e4mc: AddonTunnelStatus | null;
+  /** null: not a Paper, Purpur or Velocity server. */
+  minekube: AddonTunnelStatus | null;
   bedrock: {
     /** Why Bedrock players can't join this server, or null. */
     unsupported: string | null;
@@ -88,6 +94,20 @@ export interface PublicAddress {
   label: string;
 }
 
+/** What asking a public address for the server gave. */
+export interface TunnelTest {
+  ok: boolean;
+  latencyMs: number | null;
+  message: string;
+  hint: string | null;
+}
+
+export const tunnelTestSchema = z.object({ provider: z.enum(["playit", "pinggy", "ngrok", "vps", "upnp", "e4mc", "minekube", "manual"]) });
+export const ngrokToggleSchema = z.object({
+  enabled: z.boolean(),
+  /** "" for a random address; left out: unchanged. */
+  address: z.union([z.literal(""), z.string().trim().toLowerCase().transform((s) => s.replace(/^tcp:\/\//, "")).pipe(z.string().regex(/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?:\d{1,5}$/, "Enter the address as ngrok shows it, for example 1.tcp.eu.ngrok.io:12345"))]).optional(),
+});
 export const tunnelToggleSchema = z.object({ enabled: z.boolean() });
 export const vpsToggleSchema = z.object({ enabled: z.boolean(), port: z.number().int().min(1024).max(65535).optional() });
 

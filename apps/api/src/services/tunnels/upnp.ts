@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import { addMapping, deleteMapping, externalAddress, findGateway, getMapping, hostPort, isPrivateAddress, UpnpError, type Gateway, type PortProtocol } from "@craftpanel/network";
 import { conflict, type TunnelStatus } from "@craftpanel/shared";
 import { SYSTEM_ACTOR, type Actor } from "../activity";
@@ -101,7 +102,7 @@ export class PortMapper {
         }
         this.mapped.set(row.id, mapped);
         await this.d.store.save(row.id, { upnpPorts: mapped.map((p) => `${p.protocol}:${p.port}`).join(",") });
-        this.states.set(row.id, { state: "online", address: row.port === 25565 ? ip : hostPort(ip, row.port), message: permanent ? "Your router keeps this until you turn it off here." : null, hint: null });
+        this.states.set(row.id, { state: "online", address: await this.publicName(ip, row.port), message: permanent ? "Your router keeps this until you turn it off here." : null, hint: null });
       } catch (err) {
         this.gateway = null;
         const status = { state: "error" as const, address: null, ...explainUpnp(err, row.port) };
@@ -109,6 +110,15 @@ export class PortMapper {
         if (before?.state === "online") await this.d.activity.event(row.id, "tunnel.failed", `Port forwarding: ${status.message}. Players may not reach the server from the internet.`, { level: "warn", actor: SYSTEM_ACTOR }).catch(() => undefined);
       }
     });
+  }
+
+  /** The dynamic DNS name when it leads here; it still works after the provider changed the IP address. */
+  private async publicName(ip: string, port: number): Promise<string> {
+    const s = await this.d.settings.get();
+    const name = s.ddnsProvider !== "none" ? s.ddnsDomain : "";
+    const found = name ? await dns.resolve4(name).catch(() => [] as string[]) : [];
+    const host = found.includes(ip) ? name : ip;
+    return port === 25565 ? host : hostPort(host, port);
   }
 
   private release(serverId: string): Promise<void> {

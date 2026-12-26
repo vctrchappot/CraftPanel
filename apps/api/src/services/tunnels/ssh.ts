@@ -21,8 +21,11 @@ interface Entry {
   failures: number;
   reported: boolean;
   retry: NodeJS.Timeout | null;
+  /** Tells players before a temporary link ends. */
+  farewell: NodeJS.Timeout | null;
 }
 
+const FAREWELL_MS = 5 * 60_000;
 const NO_SSH_HINT = process.platform === "win32" ? "Windows: Settings → System → Optional features → add \"OpenSSH Client\"." : "Install it, for example with: sudo apt install openssh-client";
 
 /** Tunnels through the system's OpenSSH client: Pinggy, ngrok and the person's own server. */
@@ -63,16 +66,16 @@ export class SshTunnels {
     for (const [id, e] of this.entries) if (id.startsWith("pinggy:") && e.running && !this.d.processes.ids().includes(id)) this.entries.set(id, this.entry({ ...OFF, message: "The temporary link has ended. Opening it again gives you a new address." }));
   }
 
-  async set(provider: SshProvider, row: ServerRow, enabled: boolean, actor: Actor, vpsPort?: number) {
+  async set(provider: SshProvider, row: ServerRow, enabled: boolean, actor: Actor, o: { vpsPort?: number; ngrokAddress?: string } = {}) {
     if (enabled) {
       await requireOwnEntrance(this.d.proxies, row);
       if (provider === "vps") {
         if (!(await this.d.settings.get()).tunnelVps) throw conflict("Set up your own server first");
-        const port = vpsPort ?? (await this.publicPort(row));
+        const port = o.vpsPort ?? (await this.publicPort(row));
         for (const t of await this.d.store.all())
           if (t.serverId !== row.id && t.vpsEnabled && (await this.publicPort(await this.d.servers.row(t.serverId))) === port) throw conflict(`Port ${port} on your server is already used by "${(await this.d.servers.row(t.serverId)).name}"`, "Choose another public port.");
         await this.d.store.save(row.id, { vpsEnabled: true, vpsPort: port });
-      } else if (provider === "ngrok") await this.d.store.save(row.id, { ngrokEnabled: true });
+      } else if (provider === "ngrok") await this.d.store.save(row.id, { ngrokEnabled: true, ...(o.ngrokAddress === undefined ? {} : { ngrokAddress: o.ngrokAddress || null }) });
       await this.open(provider, row);
     } else {
       if (provider !== "pinggy") await this.d.store.save(row.id, provider === "vps" ? { vpsEnabled: false } : { ngrokEnabled: false });
@@ -118,7 +121,7 @@ export class SshTunnels {
 
   /** Forgets states and timers; the processes are the supervisor's. */
   reset() {
-    for (const e of this.entries.values()) if (e.retry) clearTimeout(e.retry);
+    for (const e of this.entries.values()) for (const timer of [e.retry, e.farewell]) if (timer) clearTimeout(timer);
     this.entries.clear();
   }
 
@@ -127,7 +130,7 @@ export class SshTunnels {
   }
 
   private entry(status: TunnelStatus): Entry {
-    return { status, key: null, running: false, expiresAt: null, output: [], failures: 0, reported: false, retry: null };
+    return { status, key: null, running: false, expiresAt: null, output: [], failures: 0, reported: false, retry: null, farewell: null };
   }
 
   private async spec(provider: SshProvider, row: ServerRow): Promise<TunnelSpec> {
@@ -136,7 +139,7 @@ export class SshTunnels {
     if (provider === "pinggy") return { program: "ssh", args: pinggySshArgs(to, { knownHostsFile, proxyProtocol: (await this.d.store.row(row.id))?.realIpsApplied }), keep: ["tcp://"] };
     const files = { key: (await this.key()).privateKey };
     const o = { knownHostsFile, keyFile: "{file:key}" };
-    if (provider === "ngrok") return { program: "ssh", args: ngrokSshArgs(to, o), files, keep: ["tcp://"] };
+    if (provider === "ngrok") return { program: "ssh", args: ngrokSshArgs(to, { ...o, reserved: (await this.d.store.row(row.id))?.ngrokAddress }), files, keep: ["tcp://"] };
     return { program: "ssh", args: vpsSshArgs(to, (await this.d.settings.get()).tunnelVps!, await this.publicPort(row), o), files, keep: [VPS_READY] };
   }
 
@@ -152,7 +155,14 @@ export class SshTunnels {
     const current = () => this.entries.get(id) === e;
     const handler = {
       opened: (p: { openedAt: number }) => {
-        if (provider === "pinggy") e.expiresAt = p.openedAt + PINGGY_LIFETIME_MS;
+        if (provider !== "pinggy") return;
+        e.expiresAt = p.openedAt + PINGGY_LIFETIME_MS;
+        if (row.software === "velocity") return;
+        e.farewell = setTimeout(() => {
+          if (current() && e.status.state === "online" && this.d.servers.agent.status(row.id) === "running")
+            void this.d.servers.agent.send(row.id, "say This temporary address closes in 5 minutes. Players using it will be disconnected.").catch(() => undefined);
+        }, Math.max(0, e.expiresAt - FAREWELL_MS - Date.now()));
+        e.farewell.unref();
       },
       line: ({ text }: { text: string }) => {
         if (!current()) return;
@@ -206,6 +216,7 @@ export class SshTunnels {
   private ended(provider: SshProvider, row: ServerRow, e: Entry, p: Pick<TunnelProcess, "exit">) {
     e.running = false;
     e.expiresAt = null;
+    if (e.farewell) clearTimeout(e.farewell);
     if (e.retry) clearTimeout(e.retry);
     e.retry = null;
     const wasOnline = e.status.state === "online";
@@ -237,10 +248,17 @@ export class SshTunnels {
     const id = this.id(provider, serverId);
     const e = this.entries.get(id);
     this.entries.delete(id);
-    if (e?.retry) clearTimeout(e.retry);
+    for (const timer of [e?.retry, e?.farewell]) if (timer) clearTimeout(timer);
     await this.d.processes.close(id);
   }
 }
+
+/** From ngrok.com/docs/errors. */
+const NGROK_HINTS: Record<string, string> = {
+  ERR_NGROK_8013: "ngrok wants a payment card before it opens TCP tunnels, also on the free plan. Add one in the ngrok dashboard under Billing; it isn't charged.",
+  ERR_NGROK_307: "Reserve the address in the ngrok dashboard first, or leave the field empty for a random one.",
+  ERR_NGROK_310: "Your ngrok plan has no reserved addresses. Leave the field empty for a random one.",
+};
 
 /** What ssh's last words mean and what to do. */
 export function explainSsh(provider: SshProvider, output: string[], error: string | null): { message: string; hint: string } {
@@ -248,7 +266,7 @@ export function explainSsh(provider: SshProvider, output: string[], error: strin
   const ngrok = /ERR_NGROK_\d+/.exec(all)?.[0];
   if (provider === "ngrok" && ngrok) {
     const text = output.filter((l) => l.trim()).at(output.filter((l) => l.trim()).findIndex((l) => l.includes(ngrok)) - 1)?.replace(/^ERROR:\s*/, "").trim();
-    return { message: `ngrok refused the tunnel (${ngrok})${text && !text.includes(ngrok) ? `: ${text.slice(0, 200)}` : ""}`, hint: "ngrok only allows TCP tunnels once a payment method is stored in your account." };
+    return { message: `ngrok refused the tunnel (${ngrok})${text && !text.includes(ngrok) ? `: ${text.slice(0, 200)}` : ""}`, hint: NGROK_HINTS[ngrok] ?? `What it means: ngrok.com/docs/errors/${ngrok.toLowerCase()}` };
   }
   if (/Permission denied/.test(all))
     return provider === "ngrok"

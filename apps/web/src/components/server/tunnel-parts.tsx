@@ -1,9 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { AlertTriangle, Check, Loader2 } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Loader2, Radar } from "lucide-react";
 import { Button, Callout, cn } from "@craftpanel/ui";
-import type { ServerTunnels, TunnelStatus } from "@craftpanel/shared";
+import type { ServerTunnels, TunnelProviderId, TunnelStatus, TunnelTest } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/queries";
 import { CopyButton } from "./workspace";
@@ -13,7 +13,7 @@ export const tunnelKeys = (id: string) => [["tunnels", id], ["network", id], ["o
 
 /** Switches one way on or off. */
 export function useTunnelToggle(id: string, name: string) {
-  return useAction((body: { enabled: boolean; port?: number }) => api.put(`/api/servers/${id}/tunnels/${name}`, body), { invalidate: tunnelKeys(id) });
+  return useAction((body: { enabled: boolean; port?: number; address?: string }) => api.put(`/api/servers/${id}/tunnels/${name}`, body), { invalidate: tunnelKeys(id) });
 }
 
 /** The button for a way that is either on (whatever its state) or off. */
@@ -26,6 +26,36 @@ export function ToggleButton({ toggle, on, labels = ["Turn on", "Turn off"], dis
 }
 
 export const hostPort = (t: ServerTunnels) => `${t.target.host.includes(":") ? `[${t.target.host}]` : t.target.host}:${t.target.port}`;
+
+/** Asks for the server through its public address, like a player's game would. */
+export function TestAddress({ serverId, provider, address }: { serverId: string; provider: TunnelProviderId; address: string }) {
+  const [result, setResult] = React.useState<TunnelTest | null>(null);
+  React.useEffect(() => setResult(null), [address]);
+  const test = useAction(() => api.post<TunnelTest>(`/api/servers/${serverId}/tunnels/test`, { provider }), { onSuccess: setResult });
+  return (
+    <div className="space-y-2">
+      <Button size="sm" variant="secondary" onClick={() => test.mutate()} loading={test.isPending}>
+        <Radar /> Test address
+      </Button>
+      <div role="status">
+        {result &&
+          (result.ok ? (
+            <p className="flex items-start gap-2">
+              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
+              <span className="min-w-0 break-words">
+                {result.message}
+                {result.latencyMs !== null && `, in ${result.latencyMs} ms`}. {result.hint ?? "Friends can join."}
+              </span>
+            </p>
+          ) : (
+            <Callout variant="warning" icon={<AlertTriangle />} title={<span className="break-words">{result.message}</span>} className="max-w-xl">
+              {result.hint}
+            </Callout>
+          ))}
+      </div>
+    </div>
+  );
+}
 
 /** For a way that is on but was refused; switching it on again starts over. */
 export function TryAgain({ toggle, status }: { toggle: ReturnType<typeof useTunnelToggle>; status: TunnelStatus }) {

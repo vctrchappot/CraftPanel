@@ -11,7 +11,8 @@ import type { ServerTunnels } from "@craftpanel/shared";
 import { createContext } from "../src/bootstrap";
 import { buildApp } from "../src/app";
 import type { AppContext } from "../src/context";
-import { e4mcDomain } from "../src/services/tunnels/e4mc";
+import { addonAddress } from "../src/services/tunnels/addon";
+import { explainSsh } from "../src/services/tunnels/ssh";
 import { TunnelSupervisor } from "../src/services/tunnels/supervisor";
 import type { AppConfig } from "../src/config";
 import { router as fakeRouter } from "../../../packages/network/test/router";
@@ -63,6 +64,7 @@ let admin: Record<string, string>;
 const launches: { command: string; args: string[] }[] = [];
 let router: Awaited<ReturnType<typeof fakeRouter>>;
 const relay = { reachable: false, ngrok: false };
+const pinged: string[] = [];
 const sshOutput = "tcp://abcde-203-0-113-7.run.pinggy-free.link:39787\\r\\n";
 
 async function addServer(name: string, port: number, software: "paper" | "velocity" | "fabric" = "paper") {
@@ -90,12 +92,13 @@ beforeAll(async () => {
       claimPollMs: 10,
       createRetryMs: 10,
       probe: async () => relay.reachable,
-      tailscale: async () => ({ state: "running", ip: "100.64.0.5", name: "home.tail1.ts.net", devices: 2, online: 1 }),
+      tailscale: async () => ({ state: "running", ip: "100.64.0.5", name: "home.tail1.ts.net", devices: 2, online: 1, peers: [{ name: "phone", online: true }], loginUrl: "https://login.tailscale.com/a/secret", expiresAt: null }),
+      ping: async (address) => { pinged.push(address); if (address.startsWith("dead")) throw new Error("no"); return { version: address.startsWith("other") ? "Hub" : "Paper", latencyMs: 42 }; },
       spawn: ((command: string, args: string[], opts: object) => {
         launches.push({ command: path.basename(command), args });
         const last = args.at(-1)!;
         const script = command !== "ssh" ? agent(["t1", "t2", "t3", "own"])
-          : last === "tcp" ? (relay.ngrok ? `console.log("Forwarding tcp://0.tcp.eu.ngrok.io:12345"); setInterval(() => {}, 1000)` : `console.error("v2@connect.ngrok-agent.com: Permission denied (publickey)."); process.exitCode = 255`)
+          : last === "tcp" ? (relay.ngrok ? `console.log("Forwarding tcp://${args[args.indexOf("-R") + 1]!.startsWith("0:") ? "0.tcp.eu.ngrok.io:12345" : args[args.indexOf("-R") + 1]!.split(":").slice(0, 2).join(":")}"); setInterval(() => {}, 1000)` : `console.error("v2@connect.ngrok-agent.com: Permission denied (publickey)."); process.exitCode = 255`)
           : last === "vps.example.com" ? `console.error("debug1: remote forward success for: listen 0.0.0.0:25565, connect 127.0.0.1:1"); setInterval(() => {}, 1000)`
           : `process.stdout.write("${sshOutput}"); setInterval(() => {}, 1000)`;
         return spawn(process.execPath, ["-e", script], opts);
@@ -248,6 +251,42 @@ describe("internet tunnels", () => {
     await call(owner, "PUT", `/api/servers/${id}/tunnels/ngrok`, { enabled: true });
     await vi.waitFor(async () => expect((await view(id)).ngrok).toMatchObject({ state: "online", address: "0.tcp.eu.ngrok.io:12345" }));
     expect((await view(id)).ssh.publicKey).toMatch(/^ssh-ed25519 /);
+    // An address reserved at ngrok, and back to a random one.
+    const put = (address: string) => call(owner, "PUT", `/api/servers/${id}/tunnels/ngrok`, { enabled: true, address });
+    for (const bad of ["1.tcp.ngrok.io", "-R:1", "a b:1", "0:0:1"]) expect((await put(bad)).statusCode).toBe(400);
+    await put("tcp://1.tcp.eu.ngrok.io:20000");
+    await vi.waitFor(async () => expect((await view(id)).ngrok).toMatchObject({ state: "online", address: "1.tcp.eu.ngrok.io:20000", reserved: "1.tcp.eu.ngrok.io:20000" }));
+    await put("");
+    await vi.waitFor(async () => expect((await view(id)).ngrok).toMatchObject({ state: "online", address: "0.tcp.eu.ngrok.io:12345", reserved: null }));
+  });
+
+  it("explains ngrok's own error codes", () => {
+    expect(explainSsh("ngrok", ["ERROR: You must add a credit or debit card before you can use TCP endpoints.", "", "ERR_NGROK_8013"], null)).toMatchObject({ message: expect.stringContaining("ERR_NGROK_8013"), hint: expect.stringContaining("Billing") });
+    expect(explainSsh("ngrok", ["ERROR: x", "ERR_NGROK_999"], null).hint).toContain("ngrok.com/docs/errors/err_ngrok_999");
+  });
+
+  it("tests an address from outside, and only the server's own", async () => {
+    const test = (provider: string, server = id) => call(owner, "POST", `/api/servers/${server}/tunnels/test`, { provider });
+    expect((await test("vps")).statusCode).toBe(409);
+    expect((await test("https://evil.example")).statusCode).toBe(400);
+    expect((await test("ngrok")).json()).toMatchObject({ ok: false, message: "The server isn't running" });
+    expect(pinged).toEqual([]);
+    const status = vi.spyOn(ctx.servers.agent, "status").mockReturnValue("running");
+    try {
+      expect((await test("ngrok")).json()).toMatchObject({ ok: true, latencyMs: 42 });
+      await call(owner, "PUT", `/api/servers/${id}/tunnels/manual`, { address: "dead.example.com" });
+      expect((await test("manual")).json()).toMatchObject({ ok: false, hint: expect.stringContaining("tunnel program") });
+      expect(pinged).toEqual(["0.tcp.eu.ngrok.io:12345", expect.stringMatching(/^127\.0\.0\.1:\d+$/), "dead.example.com"]);
+      // A service that answers in the server's place, and Minekube's copy of an old answer.
+      const at = (provider: "ngrok" | "minekube", address: string) => vi.spyOn(ctx.tunnels, "publicAddresses").mockResolvedValueOnce([{ provider, address, label: "" }]);
+      at("ngrok", "other.example.com");
+      expect((await test("ngrok")).json()).toMatchObject({ ok: false, message: "Something else answers at other.example.com" });
+      at("minekube", "x.play.minekube.net");
+      expect((await test("minekube")).json()).toMatchObject({ ok: true, latencyMs: null, hint: expect.stringContaining("only joining proves") });
+    } finally {
+      status.mockRestore();
+      await call(owner, "PUT", `/api/servers/${id}/tunnels/manual`, { address: "" });
+    }
   });
 
   it("real player addresses: only with tunnels that send them, and only on this computer", async () => {
@@ -303,12 +342,18 @@ describe("internet tunnels", () => {
     const mods = await addServer("Mods 2", 25651, "fabric");
     expect((await view(mods)).e4mc).toMatchObject({ state: "off", installed: false });
     expect((await view(id)).e4mc).toBeNull();
-    expect(e4mcDomain("[12:00:00] [quic/INFO]: Domain assigned: brave-fox.eu.e4mc.link")).toBe("brave-fox.eu.e4mc.link");
-    for (const said of ["[12:00:00] [Server thread/INFO]: <P> Domain assigned: x.e4mc.link", "[12:00:00] [Server thread/INFO]: <P> ]: Domain assigned: x.e4mc.link", "Domain assigned: evil.example.com"]) expect(e4mcDomain(said)).toBeNull();
+    expect((await view(mods)).minekube).toBeNull();
+    expect((await view(id)).minekube).toMatchObject({ state: "off", installed: false });
+    expect((await call(owner, "PUT", `/api/servers/${mods}/tunnels/minekube`, { enabled: true })).statusCode).toBe(409);
+    for (const line of ["[15:47:40 INFO]: [connect] Your public address: heather-romy.play.minekube.net", "[15:47:40 INFO] [connect]: Your public address: heather-romy.play.minekube.net"]) expect(addonAddress("minekube", line)).toBe("heather-romy.play.minekube.net");
+    for (const said of ["[12:00:00 INFO]: <P> Your public address: x.play.minekube.net", "[connect] Your public address: evil.example.com"]) expect(addonAddress("minekube", said)).toBeNull();
+    expect(addonAddress("e4mc", "[12:00:00] [quic/INFO]: Domain assigned: brave-fox.eu.e4mc.link")).toBe("brave-fox.eu.e4mc.link");
+    for (const said of ["[12:00:00] [Server thread/INFO]: <P> Domain assigned: x.e4mc.link", "[12:00:00] [Server thread/INFO]: <P> ]: Domain assigned: x.e4mc.link", "Domain assigned: evil.example.com"]) expect(addonAddress("e4mc", said)).toBeNull();
   });
 
   it("shows Tailscale and says who can't have Bedrock players", async () => {
-    expect((await view(id)).tailscale).toMatchObject({ state: "running", ip: "100.64.0.5" });
+    expect((await view(id)).tailscale).toMatchObject({ state: "running", ip: "100.64.0.5", loginUrl: "https://login.tailscale.com/a/secret" });
+    expect((await call(admin, "GET", `/api/servers/${id}/tunnels`)).json().tailscale.loginUrl).toBeNull();
     expect((await view(id)).bedrock).toMatchObject({ unsupported: null, enabled: false });
     expect((await call(owner, "PUT", `/api/servers/${id}/tunnels/playit-bedrock`, { enabled: true })).statusCode).toBe(409);
   });

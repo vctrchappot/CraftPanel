@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { router } from "./router";
-import { addMapping, createSshKey, deleteMapping, externalAddress, findGateway, getMapping, ngrokSshArgs, parsePlayitMessage, parseTailscaleStatus, parseTcpAddress, pinggySshArgs, PlayitApi, playitAsset, sshReason, vpsSetupScript, vpsSshArgs } from "../src";
+import { addMapping, createSshKey, deleteMapping, externalAddress, findGateway, getMapping, ngrokSshArgs, parsePlayitMessage, parseTailscaleStatus, parseTcpAddress, pinggySshArgs, pingMinecraft, splitAddress, PlayitApi, playitAsset, sshReason, vpsSetupScript, vpsSshArgs } from "../src";
 
 describe("ssh tunnels", () => {
   const known = "C:\\Program Data\\100%\\known_hosts";
@@ -58,11 +59,42 @@ describe("ssh tunnels", () => {
   });
 });
 
+describe("server list ping", () => {
+  const answer = async (reply: Buffer[]) => {
+    const server = net.createServer((s) => {
+      s.on("error", () => undefined);
+      s.once("data", async () => { for (const part of reply) { s.write(part); await new Promise((r) => setTimeout(r, 5)); } });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    return { address: `127.0.0.1:${(server.address() as net.AddressInfo).port}`, close: () => server.close() };
+  };
+  it("reads an answer that arrives in pieces, and refuses anything else", async () => {
+    const json = Buffer.from(JSON.stringify({ version: { name: "Paper 1.21.4" }, description: "x".repeat(200) }));
+    const v = (n: number) => Buffer.from([(n & 0x7f) | 0x80, n >> 7]);
+    const full = Buffer.concat([v(json.length + 3), Buffer.from([0]), v(json.length), json]);
+    const good = await answer([full.subarray(0, 1), full.subarray(1, 50), full.subarray(50)]);
+    const web = await answer([Buffer.from("HTTP/1.1 400 Bad Request\r\n\r\n".repeat(10))]);
+    const silent = await answer([]);
+    try {
+      expect(await pingMinecraft(good.address)).toMatchObject({ version: "Paper 1.21.4", latencyMs: expect.any(Number) });
+      await expect(pingMinecraft(web.address)).rejects.toThrow();
+      await expect(pingMinecraft(silent.address, { timeoutMs: 100 })).rejects.toThrow("no answer in time");
+    } finally { for (const s of [good, web, silent]) s.close(); }
+  });
+  it("splits addresses", () => {
+    expect([splitAddress("a.example"), splitAddress("a.example:1"), splitAddress("[fd00::1]:2")]).toEqual([{ host: "a.example", port: null }, { host: "a.example", port: 1 }, { host: "fd00::1", port: 2 }]);
+  });
+});
+
 describe("tailscale", () => {
   it("reduces the status to what is shown", () => {
     const raw = { BackendState: "Running", Self: { DNSName: "home.tail1234.ts.net.", TailscaleIPs: ["100.101.102.103", "fd7a:115c:a1e0::1"] }, Peer: { a: { Online: true }, b: { Online: false } }, CurrentTailnet: { MagicDNSEnabled: true } };
-    expect(parseTailscaleStatus(JSON.stringify(raw))).toEqual({ state: "running", ip: "100.101.102.103", name: "home.tail1234.ts.net", devices: 2, online: 1 });
-    expect(parseTailscaleStatus(JSON.stringify({ BackendState: "NeedsLogin", Self: null, Peer: null }))).toEqual({ state: "login", ip: null, name: null, devices: 0, online: 0 });
+    expect(parseTailscaleStatus(JSON.stringify(raw))).toEqual({ state: "running", ip: "100.101.102.103", name: "home.tail1234.ts.net", devices: 2, online: 1, peers: [], loginUrl: null, expiresAt: null });
+    expect(parseTailscaleStatus(JSON.stringify({ BackendState: "NeedsLogin", Self: null, Peer: null }))).toEqual({ state: "login", ip: null, name: null, devices: 0, online: 0, peers: [], loginUrl: null, expiresAt: null });
+    const login = (AuthURL: string) => parseTailscaleStatus(JSON.stringify({ BackendState: "NeedsLogin", AuthURL }))!.loginUrl;
+    expect(login("https://login.tailscale.com/a/1")).toBe("https://login.tailscale.com/a/1");
+    for (const bad of ["https://login.tailscale.com.evil.example/a", "javascript:alert(1)", ""]) expect(login(bad)).toBeNull();
+    expect(parseTailscaleStatus(JSON.stringify({ ...raw, Self: { ...raw.Self, KeyExpiry: "2027-01-01T00:00:00Z" }, Peer: { a: { DNSName: "zeta.t.ts.net.", Online: true }, b: { HostName: "Alpha" } } }))).toMatchObject({ expiresAt: Date.UTC(2027, 0, 1), peers: [{ name: "zeta", online: true }, { name: "Alpha", online: false }] });
     expect(parseTailscaleStatus(JSON.stringify({ ...raw, BackendState: "Stopped" }))).toMatchObject({ state: "stopped", ip: null });
     for (const bad of ["", "null", "{}", "The Tailscale GUI failed to start"]) expect(parseTailscaleStatus(bad)).toBeNull();
   });

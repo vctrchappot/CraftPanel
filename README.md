@@ -13,7 +13,7 @@
 - Validated **server.properties editor**, version-aware **game rules**, whitelist/ops/bans, **performance presets** and world pre-generation.
 - **Plugins and mods** from Modrinth and Hangar with compatibility checks, uploads and updates; **Modrinth modpacks** with one click; switching between server software and versions with a preview and automatic backup.
 - **Worlds, file manager, backups** (consistent live backups, verification, restore with automatic safety backup), **scheduled tasks** and **rules** (stop, freeze, restart or back up on conditions such as an empty or lagging server; sleeping servers wake when a player connects).
-- **Play over the internet without port forwarding**: built-in playit.gg tunnels, one-click temporary links, your own relay over SSH, ngrok, e4mc and Tailscale status. Or let CraftPanel ask your router for the port (UPnP, only on request), with CGNAT detection and optional DuckDNS.
+- **Play over the internet without port forwarding**: built-in playit.gg tunnels, one-click temporary links, your own relay over SSH, ngrok, e4mc, Minekube Connect and Tailscale status. Or let CraftPanel ask your router for the port (UPnP, only on request), with CGNAT detection and optional DuckDNS.
 - **Bedrock players on Java servers**: one switch sets up Geyser and Floodgate.
 - **Notifications** via Discord or e-mail when a server crashes, a backup fails or an update is available.
 - **Multi-user** with Owner / Administrator / Operator / Viewer roles, per-server access (e.g. a moderator for one server), two-factor sign-in, a list of signed-in devices and an audit log.

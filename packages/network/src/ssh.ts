@@ -90,8 +90,8 @@ export function pinggySshArgs(target: SshTarget, o: { knownHostsFile: string; pr
 // ---- ngrok ---------------------------------------------------------------------
 
 /** ngrok's SSH gateway: the account is recognised by the key stored at dashboard.ngrok.com/ssh-keys. */
-export function ngrokSshArgs(target: SshTarget, o: { knownHostsFile: string; keyFile: string }): string[] {
-  return [...sshBase(o), "-T", "-R", `0:${hostPort(target.host, target.port)}`, "v2@connect.ngrok-agent.com", "tcp"];
+export function ngrokSshArgs(target: SshTarget, o: { knownHostsFile: string; keyFile: string; /** A TCP address reserved at ngrok (host:port). */ reserved?: string | null }): string[] {
+  return [...sshBase(o), "-T", "-R", `${o.reserved ?? "0"}:${hostPort(target.host, target.port)}`, "v2@connect.ngrok-agent.com", "tcp"];
 }
 
 /** The host:port players use, from what Pinggy and ngrok print after connecting. */

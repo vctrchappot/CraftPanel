@@ -2,17 +2,17 @@
 
 import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Cloud, ExternalLink, Globe, Link2, Puzzle, Router, Server, ShieldCheck, Timer, Waypoints, type LucideIcon } from "lucide-react";
-import { Badge, Button, Callout, ChoiceCard, ConfirmDialog, Field, Input, Panel, Section, Skeleton } from "@craftpanel/ui";
-import type { ServerDetail, ServerTunnels, TunnelStatus, VpsSettings } from "@craftpanel/shared";
+import { AlertTriangle, Boxes, Cloud, ExternalLink, Globe, Link2, Puzzle, Router, Server, ShieldCheck, Timer, Waypoints, type LucideIcon } from "lucide-react";
+import { Badge, Button, Callout, ChoiceCard, ConfirmDialog, Field, Input, Panel, Section, Skeleton, cn } from "@craftpanel/ui";
+import type { ServerDetail, ServerTunnels, TunnelProviderId, TunnelStatus, VpsSettings } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { BedrockPlayers, RealAddresses } from "./tunnel-extras";
-import { AddressBox, Code, Command, Ext, hostPort, ShareAddress, StatusLine, Step, Steps, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle, Waiting } from "./tunnel-parts";
+import { AddressBox, Code, Command, Ext, hostPort, ShareAddress, StatusLine, Step, Steps, TestAddress, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle, Waiting } from "./tunnel-parts";
 import { CopyButton } from "./workspace";
 
-type Method = "playit" | "pinggy" | "upnp" | "tailscale" | "vps" | "ngrok" | "e4mc" | "manual";
+type Method = "playit" | "pinggy" | "upnp" | "tailscale" | "vps" | "ngrok" | "e4mc" | "minekube" | "manual";
 
 const METHODS: { id: Method; icon: LucideIcon; name: string; summary: string; badge?: string }[] = [
   { id: "playit", icon: Globe, name: "playit.gg", summary: "Permanent address. Free, needs an account. CraftPanel sets it up.", badge: "Recommended" },
@@ -22,6 +22,7 @@ const METHODS: { id: Method; icon: LucideIcon; name: string; summary: string; ba
   { id: "vps", icon: Server, name: "Own server", summary: "Your own relay on a rented server. CraftPanel connects to it." },
   { id: "ngrok", icon: Cloud, name: "ngrok", summary: "Known tunnel service. Its free plan asks for a payment card." },
   { id: "e4mc", icon: Puzzle, name: "e4mc", summary: "A mod with its own address. New address at every start." },
+  { id: "minekube", icon: Boxes, name: "Minekube Connect", summary: "A plugin with a permanent address. No account. Listed publicly." },
   { id: "manual", icon: Link2, name: "Something else", summary: "Your own frp, bore or another tunnel. CraftPanel shows its address." },
 ];
 
@@ -37,6 +38,9 @@ function statusOf(t: ServerTunnels, m: Method): TunnelStatus | null {
 }
 const isOn = (t: ServerTunnels, m: Method) => (m === "manual" ? !!t.manual.address : m === "tailscale" ? t.tailscale?.state === "running" : statusOf(t, m)?.state === "online");
 
+/** The last card takes the space left in its row (two columns, then four). */
+const fillRow = (count: number) => cn(count % 2 === 1 && "sm:col-span-2", count % 4 === 0 ? "lg:col-span-1" : count % 4 === 3 ? "lg:col-span-2" : "");
+
 /** Every way to let people outside the home network join, each with its complete instructions. */
 export function InternetAccess(props: Props) {
   const { server: s } = props;
@@ -49,17 +53,17 @@ export function InternetAccess(props: Props) {
   const [picked, setPicked] = React.useState<Method | null>(null);
   const t = q.data;
   useRefreshAddresses(s.id, t);
-  const methods = METHODS.filter((m) => m.id !== "e4mc" || t?.e4mc);
+  const methods = METHODS.filter((m) => (m.id !== "e4mc" && m.id !== "minekube") || t?.[m.id]);
   const method = picked ?? (t && METHODS.find((m) => (statusOf(t, m.id)?.state ?? "off") !== "off")?.id) ?? "playit";
   const proxied = method !== "tailscale" && method !== "manual";
-  const relayed = proxied && method !== "upnp";
+  const relayed = proxied && method !== "upnp" && method !== "minekube";
 
   return (
     <>
       <Section title="Play over the internet" description="Pick one way. Only this server's Minecraft port is opened, never the CraftPanel dashboard.">
         <div role="group" aria-label="Way to connect" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          {methods.map((m) => (
-            <ChoiceCard key={m.id} selected={method === m.id} aria-pressed={method === m.id} onClick={() => setPicked(m.id)} className="flex items-start gap-3 p-4 text-left">
+          {methods.map((m, i) => (
+            <ChoiceCard key={m.id} selected={method === m.id} aria-pressed={method === m.id} onClick={() => setPicked(m.id)} className={cn("flex items-start gap-3 p-4 text-left", i === methods.length - 1 && fillRow(methods.length))}>
               <m.icon className="mt-0.5 size-4 shrink-0" />
               <span className="min-w-0 space-y-1">
                 <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
@@ -98,6 +102,7 @@ export function InternetAccess(props: Props) {
               {method === "vps" && <OwnServer server={s} t={t} />}
               {method === "ngrok" && <Ngrok server={s} t={t} />}
               {method === "e4mc" && t.e4mc && <E4mc server={s} t={t} />}
+              {method === "minekube" && t.minekube && <Minekube server={s} t={t} />}
               {method === "manual" && <OwnTunnel server={s} t={t} />}
             </Panel>
             {(method === "playit" || method === "pinggy") && !t.behindProxy && !t.realIps.unsupported ? (
@@ -118,7 +123,7 @@ export function InternetAccess(props: Props) {
 
 /** The address cards elsewhere on the page follow as soon as something opens or closes. */
 function useRefreshAddresses(serverId: string, t: ServerTunnels | undefined) {
-  const key = t && [t.playit, t.pinggy, t.ngrok, t.vps, t.upnp, t.e4mc].map((x) => (x?.state === "online" ? x.address : "")).join(" ");
+  const key = t && [t.playit, t.pinggy, t.ngrok, t.vps, t.upnp, t.e4mc, t.minekube].map((x) => (x?.state === "online" ? x.address : "")).join(" ");
   const refresh = useAction(async () => undefined, { invalidate: [["network", serverId], ["overview", serverId]] }).mutate;
   const last = React.useRef(key);
   React.useEffect(() => {
@@ -201,9 +206,7 @@ function Playit({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
             </div>
           )}
         </Step>
-        <Step n={3} disabled={p.state !== "online"} title="Send your friends the address">
-          {p.state === "online" && <ShareAddress address={p.address!} running={s.status === "running"} />}
-        </Step>
+        <SendAddress n={3} status={p} server={s} provider="playit" />
       </Steps>
 
       {account.linked && account.guest && (
@@ -260,7 +263,7 @@ function Pinggy({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
           <ToggleButton toggle={toggle} on={open} labels={["Open link", "Close link"]} disabled={!!t.behindProxy} />
         </div>
       </Step>
-      <SendAddress n={2} status={p} server={s} />
+      <SendAddress n={2} status={p} server={s} provider="pinggy" />
     </Steps>
   );
 }
@@ -297,7 +300,7 @@ function PortForwarding({ server: s, t, port, forwardTarget }: Props & { t: Serv
           <Command>{`sudo ufw allow ${port}/tcp`}</Command>
           {bedrock && <Command>{`sudo ufw allow ${bedrock}`}</Command>}
         </Step>
-        <SendAddress n={3} status={u} server={s}>
+        <SendAddress n={3} status={u} server={s} provider="upnp">
           <p>Your public IP address may change from time to time. A free name under Settings → Dynamic DNS always points to the current one.</p>
         </SendAddress>
       </Steps>
@@ -326,7 +329,8 @@ function Tailscale({ port, t }: Props & { t: ServerTunnels }) {
   const ts = t.tailscale;
   const suffix = port === 25565 ? "" : `:${port}`;
   const up = ts?.state === "running";
-  const others = !ts ? "" : ts.devices === 0 ? "No other devices yet." : `${ts.online} of ${ts.devices} other ${ts.devices === 1 ? "device" : "devices"} online.`;
+  const daysLeft = ts?.expiresAt ? Math.ceil((ts.expiresAt - Date.now()) / 86_400_000) : null;
+  const machine = `https://login.tailscale.com/admin/machines${ts?.ip && !ts.ip.includes(":") ? `/${ts.ip}` : ""}`;
   return (
     <Steps>
       <Step n={1} done={up} title={up ? "Tailscale is running on this computer" : !ts ? "Install Tailscale on this computer" : ts.state === "login" ? "Sign in to Tailscale" : ts.state === "starting" ? "Tailscale is starting" : "Turn Tailscale on"}>
@@ -335,19 +339,48 @@ function Tailscale({ port, t }: Props & { t: ServerTunnels }) {
             Download it from <Ext href="https://tailscale.com/download">tailscale.com/download</Ext> and sign in. The Personal plan is free for private use. This page notices when it runs.
           </p>
         ) : up ? (
-          <p>{others}</p>
+          <>
+            {ts.devices === 0 ? (
+              <p>No other devices yet.</p>
+            ) : (
+              <ul aria-label="Other devices in your Tailscale network" className="flex flex-wrap gap-x-4 gap-y-1.5">
+                {ts.peers.map((d, i) => (
+                  <li key={i} className="flex min-w-0 items-center gap-1.5">
+                    <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", d.online ? "bg-success" : "bg-muted-foreground/40")} />
+                    <span className="break-all">{d.name}</span>
+                    {!d.online && <span className="text-xs">(offline)</span>}
+                  </li>
+                ))}
+                {ts.devices > ts.peers.length && <li>and {ts.devices - ts.peers.length} more</li>}
+              </ul>
+            )}
+            {daysLeft !== null && daysLeft <= 21 && (
+              <Callout variant="warning" icon={<AlertTriangle />} title={daysLeft <= 0 ? "Tailscale has signed this computer out" : `Tailscale signs this computer out in ${daysLeft} ${daysLeft === 1 ? "day" : "days"}`} className="max-w-xl">
+                Friends lose access then. <a href={machine} target="_blank" rel="noreferrer">Open this computer at Tailscale</a> and choose Disable key expiry.
+              </Callout>
+            )}
+          </>
         ) : ts.state === "starting" ? (
           <Waiting>Waiting for Tailscale</Waiting>
         ) : (
           <>
-            <p>It is installed but {ts.state === "login" ? "nobody is signed in" : "switched off"}. Open the Tailscale app, or run this on this computer:</p>
+            <p>
+              It is installed but {ts.state === "login" ? "nobody is signed in" : "switched off"}. {ts.loginUrl ? "Sign in here, or run this on this computer:" : "Open the Tailscale app, or run this on this computer:"}
+            </p>
+            {ts.loginUrl && (
+              <Button asChild size="sm">
+                <a href={ts.loginUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink /> Sign in to Tailscale
+                </a>
+              </Button>
+            )}
             <Command>tailscale up</Command>
           </>
         )}
       </Step>
       <Step n={2} title="Share this computer with your friends">
         <p>
-          In the <Ext href="https://login.tailscale.com/admin/machines">Tailscale admin console</Ext>, open the menu next to this computer, choose Share and send each friend the link. They only see this one computer, not your network.
+          Open <Ext href={machine}>this computer in the Tailscale admin console</Ext>, choose Share and send each friend the link. They only see this one computer, not your network.
         </p>
       </Step>
       <Step n={3} title="Friends install Tailscale too">
@@ -422,7 +455,7 @@ function OwnServer({ server: s, t }: { server: ServerDetail; t: ServerTunnels })
           </div>
         )}
       </Step>
-      <SendAddress n={v.config && !edit ? 3 : 4} status={v} server={s} />
+      <SendAddress n={v.config && !edit ? 3 : 4} status={v} server={s} provider="vps" />
     </Steps>
   );
 }
@@ -490,6 +523,10 @@ function VpsForm({ config, onDone, cancel }: { config: VpsSettings | null; onDon
 function Ngrok({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
   const p = t.ngrok;
   const toggle = useTunnelToggle(s.id, "ngrok");
+  const saved = p.reserved ?? "";
+  const [address, setAddress] = React.useState(saved);
+  React.useEffect(() => setAddress(saved), [saved]);
+  const addressId = React.useId();
   return (
     <Steps>
       <Step n={1} title="Create an ngrok account">
@@ -505,12 +542,19 @@ function Ngrok({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
       </Step>
       <Step n={3} done={p.state === "online"} title={p.state === "online" ? "The tunnel is open" : "Turn on the tunnel for this server"}>
         <div className="space-y-3">
-          {p.state === "off" && <p>Nothing to install: CraftPanel connects to ngrok over SSH and keeps the tunnel open. The address can change when it reconnects.</p>}
+          {p.state === "off" && <p>Nothing to install: CraftPanel connects to ngrok over SSH and keeps the tunnel open. Without a reserved address you get a new one each time it reconnects.</p>}
+          {p.state === "off" && (
+            <Field label="Reserved address (optional)" htmlFor={addressId} className="max-w-md" help={<>For an address that stays the same, reserve one under <Ext href="https://dashboard.ngrok.com/tcp-addresses">TCP Addresses</Ext> at ngrok. Needs a plan that includes it.</>}>
+              <Input id={addressId} value={address} onChange={(e) => setAddress(e.target.value)} placeholder="1.tcp.eu.ngrok.io:12345" className="font-mono" />
+            </Field>
+          )}
           <StatusLine status={p} />
-          <ToggleButton toggle={toggle} on={p.state !== "off"} disabled={!!t.behindProxy} />
+          <Button size="sm" variant={p.state !== "off" ? "secondary" : "default"} onClick={() => toggle.mutate(p.state !== "off" ? { enabled: false } : { enabled: true, address })} loading={toggle.isPending} disabled={p.state === "off" && !!t.behindProxy}>
+            {p.state !== "off" ? "Turn off" : "Turn on"}
+          </Button>
         </div>
       </Step>
-      <SendAddress n={4} status={p} server={s} />
+      <SendAddress n={4} status={p} server={s} provider="ngrok" />
     </Steps>
   );
 }
@@ -534,9 +578,39 @@ function E4mc({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
           {mayInstall ? <ToggleButton toggle={toggle} on={e.state !== "off"} labels={[e.installed ? "Turn on" : "Install e4mc", "Turn off"]} disabled={!!t.behindProxy} /> : <p>You need the permission to manage mods for this.</p>}
         </div>
       </Step>
-      <SendAddress n={2} status={e} server={s}>
+      <SendAddress n={2} status={e} server={s} provider="e4mc">
         <p>The address changes at every start of the server.</p>
       </SendAddress>
+    </Steps>
+  );
+}
+
+// ---- Minekube Connect ----------------------------------------------------------
+
+function Minekube({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
+  const mayInstall = useCan("plugins.manage");
+  const m = t.minekube!;
+  const toggle = useTunnelToggle(s.id, "minekube");
+  return (
+    <Steps>
+      <Step n={1} done={m.state === "online"} title={m.state === "online" ? "The server has an address" : m.state === "off" ? "Install the Minekube Connect plugin" : "Start the server"}>
+        <div className="space-y-3">
+          {m.state === "off" && (
+            <>
+              <p>
+                CraftPanel installs <Ext href="https://modrinth.com/plugin/minekube-connect">Minekube Connect</Ext> from Modrinth. The plugin connects the server to Minekube&apos;s network and gets a permanent address, without an account. Players need nothing extra, and Bedrock players can use the same address with port 19132.
+              </p>
+              <p>It checks players&apos; Minecraft accounts itself, so CraftPanel turns off the signed chat requirement{s.software === "velocity" ? "" : " and Bukkit's connection throttle"} for this server.</p>
+            </>
+          )}
+          <Callout variant="warning" icon={<AlertTriangle />} title="Strangers can find the server" className="max-w-3xl">
+            Minekube lists servers in its public browser; only its paid plan can hide them. Use the whitelist if just your friends should get in.
+          </Callout>
+          <StatusLine status={m} />
+          {mayInstall ? <ToggleButton toggle={toggle} on={m.state !== "off"} labels={[m.installed ? "Turn on" : "Install Minekube Connect", "Turn off"]} disabled={!!t.behindProxy} /> : <p>You need the permission to manage plugins for this.</p>}
+        </div>
+      </Step>
+      <SendAddress n={2} status={m} server={s} provider="minekube" />
     </Steps>
   );
 }
@@ -553,6 +627,7 @@ function OwnTunnel({ server, t }: { server: ServerDetail; t: ServerTunnels }) {
       </Step>
       <Step n={2} done={!!t.manual.address} title="Enter the address it gives you">
         <ManualAddress server={server} t={t} placeholder="play.example.com" />
+        {t.manual.address && <TestAddress serverId={server.id} provider="manual" address={t.manual.address} />}
       </Step>
     </Steps>
   );
@@ -584,11 +659,12 @@ function ManualAddress({ server: s, t, placeholder }: { server: ServerDetail; t:
   );
 }
 
-function SendAddress({ n, status, server, children }: { n: number; status: TunnelStatus; server: ServerDetail; children?: React.ReactNode }) {
+function SendAddress({ n, status, server, provider, children }: { n: number; status: TunnelStatus; server: ServerDetail; provider: TunnelProviderId; children?: React.ReactNode }) {
   const on = status.state === "online" && status.address;
   return (
     <Step n={n} disabled={!on} title="Send your friends the address">
       {on && <ShareAddress address={status.address!} running={server.status === "running"} />}
+      {on && <TestAddress serverId={server.id} provider={provider} address={status.address!} />}
       {on && children}
     </Step>
   );

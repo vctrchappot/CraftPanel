@@ -103,6 +103,8 @@ export const serverTunnels = sqliteTable("server_tunnels", {
   playitAddress: text("playit_address"),
   /** Address of a tunnel the person runs themselves (frp, bore …), only shown to players. */
   manualAddress: text("manual_address"),
+  /** TCP address reserved at ngrok, or null for a random one. */
+  ngrokAddress: text("ngrok_address"),
   ngrokEnabled: integer("ngrok_enabled", { mode: "boolean" }).notNull().default(false),
   /** Relay on the person's own server; its public port (null: the server's own port). */
   vpsEnabled: integer("vps_enabled", { mode: "boolean" }).notNull().default(false),
@@ -117,6 +119,8 @@ export const serverTunnels = sqliteTable("server_tunnels", {
   realIpsBind: text("real_ips_bind"),
   /** Domain the e4mc mod reported in the current run. */
   e4mcAddress: text("e4mc_address"),
+  /** The same for the Minekube Connect plugin. */
+  minekubeAddress: text("minekube_address"),
   /** Bedrock players through Geyser: its port (TCP and UDP), and their own playit.gg tunnel. */
   bedrockPort: integer("bedrock_port"),
   playitBedrockId: text("playit_bedrock_id"),
