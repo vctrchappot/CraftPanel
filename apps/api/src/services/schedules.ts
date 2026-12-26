@@ -1,5 +1,3 @@
-import fsp from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
 import { and, desc, eq, scheduleRuns, schedules, type Database } from "@craftpanel/database";
 import { badRequest, notFound, scheduleSchema, type ScheduleInfo } from "@craftpanel/shared";
@@ -244,16 +242,13 @@ export class ScheduleService {
       }
       case "cleanup-logs": {
         const server = await this.servers.row(sid);
-        const dir = path.join(server.directory, "logs");
+        const sb = this.servers.sandbox(server);
         const cutoff = Date.now() - (payload.olderThanDays ?? 14) * 86400_000;
         let removed = 0;
-        for (const f of await fsp.readdir(dir).catch(() => [] as string[])) {
-          if (!/\.log\.gz$/.test(f)) continue;
-          const st = await fsp.stat(path.join(dir, f));
-          if (st.mtimeMs < cutoff) {
-            await fsp.rm(path.join(dir, f));
-            removed++;
-          }
+        for (const f of await sb.entries("logs").catch(() => [])) {
+          if (f.dir || !f.name.endsWith(".log.gz") || f.mtime.getTime() >= cutoff) continue;
+          await sb.rm(`logs/${f.name}`, { force: true });
+          removed++;
         }
         return `Removed ${removed} log file(s)`;
       }

@@ -1,9 +1,9 @@
-import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { safePath, type FileRef } from "@craftpanel/backup";
 
 export const USER_AGENT = "CraftPanel (+https://github.com/vctrchappot/CraftPanel)";
 
@@ -14,7 +14,7 @@ export interface DownloadProgress {
 
 export interface DownloadOptions {
   url: string;
-  destination: string;
+  destination: FileRef;
   checksum?: { algorithm: "md5" | "sha1" | "sha256" | "sha512"; value: string };
   onProgress?: (p: DownloadProgress) => void;
   signal?: AbortSignal;
@@ -46,11 +46,30 @@ const TRUSTED_HOSTS = [
   "gitlab.com",
 ];
 
+class UntrustedUrlError extends Error {}
+
 /** Only official/vetted hosts are allowed as download sources. */
 export function assertTrustedUrl(url: string): void {
   const u = new URL(url);
-  if (u.protocol !== "https:") throw new Error(`Refusing non-HTTPS download: ${url}`);
-  if (!TRUSTED_HOSTS.includes(u.hostname)) throw new Error(`Refusing download from untrusted host: ${u.hostname}`);
+  if (u.protocol !== "https:") throw new UntrustedUrlError(`Refusing non-HTTPS download: ${url}`);
+  if (!TRUSTED_HOSTS.includes(u.hostname)) throw new UntrustedUrlError(`Refusing download from untrusted host: ${u.hostname}`);
+}
+
+/** fetch that checks every redirect before following it, so no request leaves for a host that isn't on the list. */
+async function fetchTrusted(url: string, init: RequestInit, check: (url: string) => void): Promise<Response> {
+  for (let hops = 0; ; hops++) {
+    try {
+      check(url);
+    } catch (err) {
+      throw new UntrustedUrlError((err as Error).message);
+    }
+    const res = await fetch(url, { ...init, redirect: "manual" });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location) return res;
+    await res.body?.cancel().catch(() => undefined);
+    if (hops >= 5) throw new UntrustedUrlError(`Too many redirects from ${new URL(url).hostname}`);
+    url = new URL(location, url).href;
+  }
 }
 
 /** Delays before the second and third attempt; exported so tests can shorten them. */
@@ -60,14 +79,14 @@ export const RETRY_DELAYS_MS = [1000, 4000];
  * fetch with a few retries for transient failures (5xx, 429, connection errors): GitHub and
  * the Minecraft CDNs answer 502/504 now and then, and one hiccup shouldn't fail an installation.
  */
-export async function fetchWithRetry(url: string, init: RequestInit): Promise<Response> {
+export async function fetchWithRetry(url: string, init: RequestInit, check = assertTrustedUrl): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const last = attempt >= RETRY_DELAYS_MS.length;
     let res: Response;
     try {
-      res = await fetch(url, init);
+      res = await fetchTrusted(url, init, check);
     } catch (err) {
-      if (last || init.signal?.aborted || (err as Error).name === "AbortError" || (err as Error).name === "TimeoutError") throw err;
+      if (last || init.signal?.aborted || (err as Error).name === "AbortError" || (err as Error).name === "TimeoutError" || err instanceof UntrustedUrlError) throw err;
       await wait(RETRY_DELAYS_MS[attempt], init.signal);
       continue;
     }
@@ -93,26 +112,22 @@ function wait(ms: number, signal?: AbortSignal | null): Promise<void> {
 }
 
 export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  assertTrustedUrl(url);
   const res = await fetchWithRetry(url, { headers: { "User-Agent": USER_AGENT, Accept: "application/json" }, signal: signal ?? AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`Request to ${new URL(url).hostname} failed: HTTP ${res.status}`);
   return (await res.json()) as T;
 }
 
 /**
- * Download to a temp file, verify the checksum, then atomically move into
- * place. Redirects are followed by fetch but the final host is re-checked.
+ * Download to a temp file, verify the checksum, then atomically move into place.
  */
 export async function download(opts: DownloadOptions): Promise<void> {
-  assertTrustedUrl(opts.url);
-  const res = await fetchWithRetry(opts.url, { headers: { "User-Agent": USER_AGENT }, signal: opts.signal, redirect: "follow" });
+  const res = await fetchWithRetry(opts.url, { headers: { "User-Agent": USER_AGENT }, signal: opts.signal });
   if (!res.ok || !res.body) throw new Error(`Download failed: HTTP ${res.status} from ${new URL(opts.url).hostname}`);
-  assertTrustedUrl(res.url || opts.url);
   const total = Number(res.headers.get("content-length")) || null;
   if (opts.maxBytes && total && total > opts.maxBytes) throw new Error("Download is larger than allowed");
 
-  await fsp.mkdir(path.dirname(opts.destination), { recursive: true });
-  const tmp = `${opts.destination}.download`;
+  if (typeof opts.destination === "string") await fsp.mkdir(path.dirname(opts.destination), { recursive: true });
+  const target = safePath(opts.destination);
   const hash = opts.checksum ? crypto.createHash(opts.checksum.algorithm) : null;
   let received = 0;
   let lastEmit = 0;
@@ -129,25 +144,25 @@ export async function download(opts: DownloadOptions): Promise<void> {
       done(null, chunk);
     },
   });
+  const out = await target.dir.write(target.rel);
   try {
-    await pipeline(Readable.fromWeb(res.body as never), meter, fs.createWriteStream(tmp), { signal: opts.signal });
+    await pipeline(Readable.fromWeb(res.body as never), meter, out.stream, { signal: opts.signal });
     if (hash && opts.checksum) {
       const actual = hash.digest("hex");
       if (actual.toLowerCase() !== opts.checksum.value.toLowerCase())
         throw new Error(`Checksum verification failed (${opts.checksum.algorithm}). The download may be corrupted or tampered with.`);
     }
-    await fsp.rename(tmp, opts.destination);
+    await out.finalize();
     opts.onProgress?.({ received, total: total ?? received });
   } catch (err) {
-    await fsp.rm(tmp, { force: true });
+    await out.abort();
     throw err;
   }
 }
 
-export async function hashFile(file: string, algorithm: "md5" | "sha1" | "sha256" | "sha512"): Promise<string> {
-  const h = crypto.createHash(algorithm);
-  await pipeline(fs.createReadStream(file), h);
-  return h.digest("hex");
+export async function hashFile(file: FileRef, algorithm: "md5" | "sha1" | "sha256" | "sha512"): Promise<string> {
+  const at = safePath(file);
+  return at.dir.hashFile(at.rel, algorithm);
 }
 
 /** Tiny TTL cache for metadata requests. */

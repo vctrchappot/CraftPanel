@@ -145,7 +145,7 @@ describe("encrypted application archives and first-run restore", () => {
     expect(await fs.readFile(path.join(ctx.config.layout.servers, serverId, "world/level.dat"), "utf8")).toBe("world-before-the-move");
     expect((await ctx.backups.verify(earlierBackupId)).ok).toBe(true);
     expect((await fs.readdir(ctx.config.layout.root)).some((n) => n.startsWith("setup-restore-"))).toBe(false);
-    expect((await upload(app, encrypted, password, undefined, "127.0.0.2")).statusCode).toBe(409);
+    expect((await upload(app, encrypted, password, undefined, "192.168.1.2")).statusCode).toBe(409);
   }, 30_000);
 
   it("rolls back a failed database activation and keeps owner creation mutually exclusive", async () => {

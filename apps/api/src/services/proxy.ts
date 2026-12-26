@@ -1,13 +1,13 @@
 import crypto from "node:crypto";
-import { badRequest, conflict, SOFTWARE_INFO, softwareLabel, type ProxyBackendStatus, type ProxyConfig, type ProxyOverview } from "@craftpanel/shared";
+import { badRequest, conflict, proxyConfigSchema, SOFTWARE_INFO, softwareLabel, type ProxyBackendStatus, type ProxyConfig, type ProxyOverview } from "@craftpanel/shared";
 import { fabricProxyLiteConfig, paperVelocityConfig, PropertiesDocument, readPaperVelocity, velocityToml } from "@craftpanel/config";
 import type { ServerSandbox } from "@craftpanel/server-runtime";
 import { SYSTEM_ACTOR, type ActivityService, type Actor } from "./activity";
 import type { GameService } from "./game";
 import type { ServerRow, ServerService } from "./servers";
 
-/** CraftPanel's record of a proxy's backends, next to velocity.toml. */
-const CONFIG = ".craftpanel-proxy.json";
+/** Where versions up to 1.3 kept a proxy's backends; read once to take them over. */
+const OLD_CONFIG = ".craftpanel-proxy.json";
 /** Velocity's modern-forwarding secret; backends get the same value. Never logged. */
 const SECRET = "forwarding.secret";
 export const FABRIC_PROXY_LITE = "8dI2tmqs";
@@ -15,6 +15,16 @@ const PAPER_GLOBAL = "config/paper-global.yml";
 const FABRIC_PROXY_CONFIG = "config/FabricProxy-Lite.toml";
 
 const DEFAULT_CONFIG: ProxyConfig = { backends: [], onlineMode: true, localOnly: true };
+
+function parseConfig(text: string | null): ProxyConfig {
+  try {
+    const raw = JSON.parse(text || "{}") as Partial<ProxyConfig>;
+    const parsed = proxyConfigSchema.safeParse({ backends: raw.backends ?? [], onlineMode: raw.onlineMode !== false, localOnly: raw.localOnly !== false });
+    return parsed.success ? parsed.data : { ...DEFAULT_CONFIG };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
 
 /** Paper keeps its Velocity settings in config/paper-global.yml from 1.19 on (26.x included). */
 export function paperHasGlobalConfig(mcVersion: string): boolean {
@@ -47,30 +57,32 @@ export class ProxyService {
   }
 
   async config(row: ServerRow): Promise<ProxyConfig> {
-    const text = await this.servers.sandbox(row).readTextIfExists(CONFIG);
-    if (!text) return { ...DEFAULT_CONFIG };
-    try {
-      const raw = JSON.parse(text) as Partial<ProxyConfig>;
-      return { backends: Array.isArray(raw.backends) ? raw.backends : [], onlineMode: raw.onlineMode !== false, localOnly: raw.localOnly !== false };
-    } catch {
-      return { ...DEFAULT_CONFIG };
+    let text = (await this.servers.row(row.id)).proxyConfig;
+    if (text === null) {
+      text = JSON.stringify(parseConfig(await this.servers.sandbox(row).readTextIfExists(OLD_CONFIG).catch(() => null)));
+      await this.servers.remember(row.id, { proxyConfig: text });
     }
+    return parseConfig(text);
   }
 
-  /** The forwarding secret, created on first use. */
+  /** The forwarding secret, created on first use. Whoever knows it can join the backends as anybody. */
   private async secret(row: ServerRow): Promise<string> {
-    const sb = this.servers.sandbox(row);
-    const existing = (await sb.readTextIfExists(SECRET))?.trim();
-    if (existing) return existing;
-    const secret = crypto.randomBytes(24).toString("base64url");
-    await sb.writeText(SECRET, secret);
+    const { proxySecret } = await this.servers.row(row.id);
+    if (proxySecret) return proxySecret;
+    const old = (await this.servers.sandbox(row).readTextIfExists(SECRET).catch(() => null))?.trim();
+    return this.setSecret(row, old && /^[\x21-\x7e]{8,256}$/.test(old) ? old : crypto.randomBytes(24).toString("base64url"));
+  }
+
+  private async setSecret(row: ServerRow, secret: string): Promise<string> {
+    await this.servers.remember(row.id, { proxySecret: secret });
+    await this.servers.sandbox(row).writeText(SECRET, secret);
     return secret;
   }
 
   private async created(row: ServerRow, onlineMode: boolean, motd: string) {
     if (!SOFTWARE_INFO[row.software].proxy) return;
     const sb = this.servers.sandbox(row);
-    await sb.writeText(CONFIG, JSON.stringify({ ...DEFAULT_CONFIG, onlineMode }, null, 2));
+    await this.servers.remember(row.id, { proxyConfig: JSON.stringify({ ...DEFAULT_CONFIG, onlineMode }) });
     await this.secret(row);
     await sb.writeText("velocity.toml", velocityToml(null, { bind: this.bind(row), onlineMode, servers: [], motd }));
   }
@@ -101,11 +113,13 @@ export class ProxyService {
     const sb = this.servers.sandbox(row);
     const rows = new Map((await this.servers.rows()).map((r) => [r.id, r]));
     const servers = config.backends.filter((b) => rows.has(b.serverId)).map((b) => ({ name: b.name, address: backendAddress(rows.get(b.serverId)!), host: b.host }));
-    await this.secret(row);
+    // Written every time: the proxy may have lost or changed its copy.
+    await sb.writeText(SECRET, await this.secret(row));
     await sb.writeText("velocity.toml", velocityToml(await sb.readTextIfExists("velocity.toml"), { bind: this.bind(row), onlineMode: config.onlineMode, servers }));
   }
 
-  async overview(row: ServerRow): Promise<ProxyOverview> {
+  /** Only servers `canSee` accepts are described or offered; others behind this proxy are counted, not named. */
+  async overview(row: ServerRow, canSee: (serverId: string) => boolean): Promise<ProxyOverview> {
     this.requireProxy(row);
     const config = await this.config(row);
     const secret = await this.secret(row);
@@ -115,12 +129,12 @@ export class ProxyService {
     const backends: ProxyBackendStatus[] = [];
     for (const b of config.backends) {
       const r = all.find((x) => x.id === b.serverId);
-      if (!r) continue;
+      if (!r || !canSee(r.id)) continue;
       backends.push({ ...b, ...(await this.backendStatus(r, secret)), serverName: r.name, software: r.software, port: r.port, bindAddress: r.bindAddress, status: this.servers.agent.status(r.id) ?? r.lastStatus ?? "stopped" });
     }
     const listed = new Set(config.backends.map((b) => b.serverId));
-    const candidates = all.filter((r) => !SOFTWARE_INFO[r.software].proxy && !listed.has(r.id) && !taken.has(r.id)).map((r) => ({ id: r.id, name: r.name, software: r.software, port: r.port }));
-    return { config, backends, candidates };
+    const candidates = all.filter((r) => !SOFTWARE_INFO[r.software].proxy && !listed.has(r.id) && !taken.has(r.id) && canSee(r.id)).map((r) => ({ id: r.id, name: r.name, software: r.software, port: r.port }));
+    return { config: { ...config, backends: config.backends.filter((b) => canSee(b.serverId)) }, backends, candidates };
   }
 
   /** How far forwarding is set up on a backend, read from its files. */
@@ -147,7 +161,7 @@ export class ProxyService {
   }
 
   /** Save the backend list and apply it to the proxy and every backend. */
-  async save(row: ServerRow, next: ProxyConfig, actor: Actor): Promise<ProxyOverview> {
+  async save(row: ServerRow, next: ProxyConfig, actor: Actor): Promise<void> {
     this.requireProxy(row);
     const rows = new Map((await this.servers.rows()).map((r) => [r.id, r]));
     for (const b of next.backends) {
@@ -160,7 +174,7 @@ export class ProxyService {
       if (other && other.proxy.id !== row.id) throw conflict(`${r.name} is already behind the proxy ${other.proxy.name}`);
     }
     const previous = await this.config(row);
-    await this.servers.sandbox(row).writeText(CONFIG, JSON.stringify(next, null, 2));
+    await this.servers.remember(row.id, { proxyConfig: JSON.stringify(next) });
     await this.writeProxy(row, next);
     const secret = await this.secret(row);
     for (const b of next.backends) await this.configureBackend(rows.get(b.serverId)!, next, secret, actor);
@@ -168,7 +182,6 @@ export class ProxyService {
     await this.reloadProxy(row);
     await this.activity.audit(actor, "proxy.configure", row.id, { backends: next.backends.map((b) => b.name), onlineMode: next.onlineMode, localOnly: next.localOnly });
     await this.activity.event(row.id, "proxy.configured", `Proxy servers: ${next.backends.map((b) => b.name).join(", ") || "none"}`, { actor });
-    return this.overview(row);
   }
 
   /** Velocity re-reads velocity.toml (servers, try, forced hosts) with "velocity reload". */
@@ -241,9 +254,8 @@ export class ProxyService {
   /** New secret on the proxy and every backend; all of them need a restart. */
   async regenerateSecret(row: ServerRow, actor: Actor): Promise<void> {
     this.requireProxy(row);
-    await this.servers.sandbox(row).writeText(SECRET, crypto.randomBytes(24).toString("base64url"));
     const config = await this.config(row);
-    const secret = await this.secret(row);
+    const secret = await this.setSecret(row, crypto.randomBytes(24).toString("base64url"));
     const rows = new Map((await this.servers.rows()).map((r) => [r.id, r]));
     for (const b of config.backends) if (rows.has(b.serverId)) await this.configureBackend(rows.get(b.serverId)!, config, secret, actor);
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);

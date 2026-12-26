@@ -72,9 +72,9 @@ interface Session {
   cookie: string;
   csrf: string;
 }
-// Requests come from rotating loopback addresses so the sign-in rate limit (10/min per IP) does not interfere.
+// Requests come from rotating addresses so the sign-in rate limit (10/min per IP) does not interfere.
 let peer = 0;
-const inj = (opts: InjectOptions) => app.inject({ remoteAddress: `127.0.0.${(peer++ % 250) + 1}`, ...opts });
+const inj = (opts: InjectOptions) => app.inject({ remoteAddress: `192.168.77.${(peer++ % 250) + 1}`, ...opts });
 const call = (s: Session | null, method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, payload?: object, headers: Record<string, string> = {}) =>
   inj({ method, url, payload, headers: { ...(s ? { cookie: s.cookie, "x-csrf-token": s.csrf } : {}), ...headers } });
 const sessionFrom = (r: { headers: Record<string, unknown>; json: () => { csrfToken: string } }): Session => ({ cookie: String(r.headers["set-cookie"]).split(";")[0], csrf: r.json().csrfToken });

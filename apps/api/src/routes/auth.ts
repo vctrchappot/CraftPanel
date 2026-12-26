@@ -20,9 +20,11 @@ import {
 import { eq, serverMembers, servers, users, sql, inArray, type Database } from "@craftpanel/database";
 import { z } from "zod";
 import { DUMMY_HASH, hashPassword, randomToken, verifyPassword } from "../auth/password";
-import { SESSION_COOKIE, safeEqual, type SessionUser } from "../auth/sessions";
+import { SESSION_COOKIE, downloadLink, safeEqual, type SessionUser } from "../auth/sessions";
+import { CodeLimit, LoginThrottle } from "../auth/throttle";
 import { generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "../auth/totp";
 import { actorOf, noContent, requirePermission, requireUser, type AppContext } from "../context";
+import { assertLocalName } from "../deployment";
 import { parse } from "../validate";
 
 type UserRow = typeof users.$inferSelect;
@@ -40,6 +42,8 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   const { db } = ctx.database;
   const cookieOpts = { path: "/", httpOnly: true, sameSite: "strict" as const, secure: ctx.config.secureCookies, maxAge: Math.floor(ctx.config.sessionTtlMs / 1000) };
   const challenges = new Map<string, Challenge>();
+  const throttle = new LoginThrottle();
+  const codes = new CodeLimit();
 
   const userCount = async () => (await db.select({ n: sql<number>`count(*)` }).from(users))[0].n;
 
@@ -56,7 +60,8 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   /** Create the session cookie and answer like /api/auth/state. */
   async function signIn(req: FastifyRequest, reply: FastifyReply, user: UserRow) {
     // Signing in again from a browser that still holds a valid session replaces it instead of listing the same device twice.
-    if (req.user?.id === user.id) await ctx.sessions.destroy(req.user.sessionId);
+    const previous = await ctx.sessions.resolve(req.cookies[SESSION_COOKIE]);
+    if (previous?.id === user.id) await ctx.sessions.destroy(previous.sessionId);
     const s = await ctx.sessions.create(user.id, { ip: req.ip, userAgent: req.headers["user-agent"] });
     reply.setCookie(SESSION_COOKIE, s.token, cookieOpts);
     await ctx.activity.audit({ id: user.id, username: user.username, ip: req.ip }, "auth.login", user.id);
@@ -75,6 +80,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.post("/api/auth/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
+    assertLocalName(req, ctx.config);
     const release = ctx.setup.reserve();
     try {
       const body = parse(setupSchema.extend({ setupToken: z.string().max(200).optional() }), req.body);
@@ -97,9 +103,12 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
 
   app.post("/api/auth/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const body = parse(loginSchema, req.body);
-    const [user] = await db.select().from(users).where(eq(users.username, body.username));
-    const ok = await verifyPassword(body.password, user?.passwordHash ?? DUMMY_HASH);
-    if (!user || !ok || user.disabled) {
+    const user = await throttle.attempt(body.username, async () => {
+      const [found] = await db.select().from(users).where(eq(users.username, body.username));
+      const ok = await verifyPassword(body.password, found?.passwordHash ?? DUMMY_HASH);
+      return found && ok && !found.disabled ? found : null;
+    });
+    if (!user) {
       await ctx.activity.audit({ id: null, username: body.username, ip: req.ip }, "auth.login_failed", null);
       throw new AppError(401, "invalid_credentials", "Incorrect username or password");
     }
@@ -125,12 +134,15 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
       challenges.delete(body.challenge);
       throw new AppError(401, "invalid_credentials", "Incorrect username or password");
     }
+    codes.check(user.id);
     if (!(await checkSecondFactor(db, user, body.code))) {
+      codes.failed(user.id);
       c.attempts++;
       if (c.attempts >= MAX_CHALLENGE_ATTEMPTS) challenges.delete(body.challenge);
       await ctx.activity.audit({ id: user.id, username: user.username, ip: req.ip }, "auth.2fa_failed", user.id);
       throw new AppError(401, "invalid_code", "Incorrect code", c.attempts >= MAX_CHALLENGE_ATTEMPTS ? "Too many attempts. Sign in again." : "Use the current 6-digit code from your authenticator app, or a recovery code.");
     }
+    codes.passed(user.id);
     challenges.delete(body.challenge);
     return signIn(req, reply, user);
   });
@@ -144,7 +156,13 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     return noContent(reply);
   });
 
-  app.post("/api/auth/password", async (req, reply) => {
+  /** Downloads are opened by the browser itself, without headers: this turns their address into a signed one. */
+  app.post("/api/auth/download", async (req) => {
+    const { path: url } = parse(z.object({ path: z.string().max(4096).regex(/^\/api\/[^\s#\\]*$/) }), req.body);
+    return { url: downloadLink(requireUser(req), url) };
+  });
+
+  app.post("/api/auth/password", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
     const me = requireUser(req);
     const body = parse(changePasswordSchema, req.body);
     const [user] = await db.select().from(users).where(eq(users.id, me.id));
@@ -193,7 +211,7 @@ export async function authRoutes(app: FastifyInstance, ctx: AppContext) {
     const body = parse(disableTotpSchema, req.body);
     const [user] = await db.select().from(users).where(eq(users.id, me.id));
     if (!user.totpEnabledAt) return noContent(reply);
-    if ((await ctx.settings.get()).twoFactorRoles.includes(user.role))
+    if (await ctx.sessions.requiresTwoFactor([user.role, ...Object.values(me.serverRoles)]))
       throw new AppError(400, "two_factor_required", "Your role requires two-factor sign-in", "An owner can change this under Settings → Users.");
     if (!(await verifyPassword(body.password, user.passwordHash))) throw new AppError(400, "invalid_password", "Password is incorrect");
     if (!(await checkSecondFactor(db, user, body.code))) throw new AppError(400, "invalid_code", "Incorrect code");

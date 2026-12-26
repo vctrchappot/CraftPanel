@@ -1,5 +1,4 @@
-import path from "node:path";
-import fsp from "node:fs/promises";
+import type { SafeDir } from "@craftpanel/backup";
 import type { ServerSoftware } from "@craftpanel/shared";
 import { download, hashFile, type DownloadProgress } from "./download";
 import { getVersionDetail, listVanillaVersions } from "./mojang";
@@ -40,7 +39,7 @@ export interface ServerProvider {
   listBuilds(version: string): Promise<ProviderBuild[]>;
   javaRequirement(version: string): Promise<{ major: number; recommendedFlags: string[] }>;
   /** `javaPath` is a runtime that suits the version; installers that run Java (NeoForge) need it. */
-  install(opts: { directory: string; version: string; build?: string | null; javaPath?: string; onProgress?: ProgressFn; signal?: AbortSignal }): Promise<InstallResult>;
+  install(opts: { directory: SafeDir; version: string; build?: string | null; javaPath?: string; onProgress?: ProgressFn; signal?: AbortSignal }): Promise<InstallResult>;
 }
 
 export const vanillaProvider: ServerProvider = {
@@ -88,7 +87,7 @@ export const paperProvider: ServerProvider = {
     onProgress?.(`Downloading Paper ${version} build ${b.id}`, null);
     await download({
       url: b.download.url,
-      destination: path.join(directory, jarFile),
+      destination: { dir: directory, rel: jarFile },
       checksum: { algorithm: "sha256", value: b.download.sha256 },
       onProgress: (p) => onProgress?.(`Downloading Paper ${version} build ${b.id}`, p),
       signal,
@@ -105,13 +104,13 @@ async function paperLikeJava(version: string) {
 }
 
 /** Download Mojang's server.jar (SHA-1 verified) as `server.jar`. */
-async function installVanillaJar(directory: string, version: string, onProgress?: ProgressFn, signal?: AbortSignal) {
+async function installVanillaJar(directory: SafeDir, version: string, onProgress?: ProgressFn, signal?: AbortSignal) {
   const d = await getVersionDetail(version);
   if (!d.server) throw new Error(`Mojang does not publish a dedicated server for ${version}`);
   onProgress?.(`Downloading Minecraft ${version} server`, null);
   await download({
     url: d.server.url,
-    destination: path.join(directory, "server.jar"),
+    destination: { dir: directory, rel: "server.jar" },
     checksum: { algorithm: "sha1", value: d.server.sha1 },
     onProgress: (p) => onProgress?.(`Downloading Minecraft ${version} server`, p),
     signal,
@@ -143,8 +142,8 @@ export const purpurProvider: ServerProvider = {
     const jarFile = `purpur-${version}-${b.id}.jar`.replace(/[^A-Za-z0-9._-]/g, "_");
     const stage = `Downloading Purpur ${version} build ${b.id}`;
     onProgress?.(stage, null);
-    await download({ url: purpurDownloadUrl(version, b.id), destination: path.join(directory, jarFile), checksum: { algorithm: "md5", value: b.md5 }, onProgress: (p) => onProgress?.(stage, p), signal });
-    return { jarFile, sha: await hashFile(path.join(directory, jarFile), "sha256"), build: b.id };
+    await download({ url: purpurDownloadUrl(version, b.id), destination: { dir: directory, rel: jarFile }, checksum: { algorithm: "md5", value: b.md5 }, onProgress: (p) => onProgress?.(stage, p), signal });
+    return { jarFile, sha: await hashFile({ dir: directory, rel: jarFile }, "sha256"), build: b.id };
   },
 };
 
@@ -174,8 +173,8 @@ export const fabricProvider: ServerProvider = {
     const stage = `Downloading Fabric Loader ${loader}`;
     onProgress?.(stage, null);
     // Fabric publishes no checksum for the launcher; it comes over HTTPS from Fabric's own meta server.
-    await download({ url: fabricLauncherUrl(version, loader, installer), destination: path.join(directory, jarFile), onProgress: (p) => onProgress?.(stage, p), signal, maxBytes: 16 * 1024 * 1024 });
-    return { jarFile, sha: await hashFile(path.join(directory, jarFile), "sha256"), build: loader };
+    await download({ url: fabricLauncherUrl(version, loader, installer), destination: { dir: directory, rel: jarFile }, onProgress: (p) => onProgress?.(stage, p), signal, maxBytes: 16 * 1024 * 1024 });
+    return { jarFile, sha: await hashFile({ dir: directory, rel: jarFile }, "sha256"), build: loader };
   },
 };
 
@@ -199,7 +198,7 @@ export const neoforgeProvider: ServerProvider = {
     const neoforge = await resolveNeoForge(version, build);
     const argsFile = await installNeoForge({ directory, version: neoforge, javaPath, onProgress, signal });
     // The launch "jar" is the installer's argument file; its hash marks the installed version.
-    return { jarFile: argsFile, sha: await hashFile(path.join(directory, argsFileForPlatform(argsFile)), "sha256"), build: neoforge };
+    return { jarFile: argsFile, sha: await hashFile({ dir: directory, rel: argsFileForPlatform(argsFile) }, "sha256"), build: neoforge };
   },
 };
 
@@ -231,7 +230,7 @@ export const velocityProvider: ServerProvider = {
     const jarFile = b.download.name.replace(/[^A-Za-z0-9._-]/g, "_");
     const stage = `Downloading Velocity ${version} build ${b.id}`;
     onProgress?.(stage, null);
-    await download({ url: b.download.url, destination: path.join(directory, jarFile), checksum: { algorithm: "sha256", value: b.download.sha256 }, onProgress: (p) => onProgress?.(stage, p), signal });
+    await download({ url: b.download.url, destination: { dir: directory, rel: jarFile }, checksum: { algorithm: "sha256", value: b.download.sha256 }, onProgress: (p) => onProgress?.(stage, p), signal });
     return { jarFile, sha: b.download.sha256, build: String(b.id) };
   },
 };
@@ -249,15 +248,4 @@ export function getProvider(id: string): ServerProvider {
   const p = PROVIDERS[id as ServerSoftware];
   if (!p) throw new Error(`Unsupported server software: ${id}`);
   return p;
-}
-
-/** Re-verify an installed jar against the recorded checksum. */
-export async function verifyInstalledJar(directory: string, jarFile: string, sha: string): Promise<boolean> {
-  const algo = sha.length === 40 ? "sha1" : "sha256";
-  try {
-    await fsp.access(path.join(directory, jarFile));
-    return (await hashFile(path.join(directory, jarFile), algo)) === sha;
-  } catch {
-    return false;
-  }
 }

@@ -59,6 +59,17 @@ describe("PropertiesDocument", () => {
   });
 });
 
+describe("hostile files", () => {
+  it("are read in linear time", () => {
+    const started = performance.now();
+    PropertiesDocument.parse("\\".repeat(300_000) + "x");
+    PropertiesDocument.parse(`motd=${"a\\\n".repeat(100_000)}`);
+    PropertiesDocument.parse(" ".repeat(300_000) + "\u2028");
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(PropertiesDocument.parse("a=1\\\n   2\\\\\nb=3").toObject()).toEqual({ a: "12\\", b: "3" });
+  });
+});
+
 describe("validateSetting", () => {
   it("validates by type", () => {
     expect(validateSetting("max-players", "20")).toBeNull();

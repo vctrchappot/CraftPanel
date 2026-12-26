@@ -5,10 +5,10 @@ import { SOFTWARE_INFO, type ServerSoftware } from "@craftpanel/shared";
 import { LocalAgent, type AgentEvents } from "./agent";
 import type { LaunchHooks, LaunchSpec, ResourceLimits } from "./managed-server";
 import { runtimeReporter, type RuntimeDiagnosticSink } from "./diagnostics";
-import { asGameAccount, detectIsolation, isolationStatus, killLeftovers, prepareServerDirectory, probeAsGame, protectDataDirectory, shareJavaRuntime, shareServerPath, type GameSlot, type Isolation } from "./isolation";
+import { asGameAccount, detectIsolation, isolationStatus, killLeftovers, prepareServerDirectory, probeAsGame, protectDataDirectory, shareJavaRuntime, releaseServerDirectory, shareServerPath, withoutCapabilities, type GameSlot, type Isolation } from "./isolation";
 import { detectLimiter, unavailableLimiter, type Limiter } from "./limiter";
 import { TunnelHost, validateTunnel, type TunnelLine, type TunnelProcess } from "./tunnel-host";
-import { channel, COMMAND_TTL_MS, RUNTIME_PROTOCOL, runtimePaths, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
+import { channel, COMMAND_TTL_MS, handshakeProof, HANDSHAKE, RUNTIME_PROTOCOL, runtimePaths, sameText, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
 
 const EVENTS = ["status", "lines", "players", "metrics", "signal", "exit"] as const;
 type Spec = LaunchSpec & { software: ServerSoftware; autoStart?: boolean };
@@ -33,7 +33,8 @@ export class RuntimeService {
   private isolation: Isolation = { mode: "shared", reason: "Not detected yet" };
   private starting = new Set<string>();
   private limiter = unavailableLimiter("Not detected yet");
-  /** Tunnels don't need the runtime's right to switch accounts, so they are started without it. */
+  /** Starts programs without the runtime's right to switch accounts; null when it holds none. */
+  private unprivileged: Awaited<ReturnType<typeof withoutCapabilities>> = null;
   readonly tunnels: TunnelHost;
 
   constructor(private dataDir: string, private build = "development", diagnostics?: RuntimeDiagnosticSink,
@@ -41,10 +42,7 @@ export class RuntimeService {
     private detectLimits: () => Promise<Limiter> = () => detectLimiter(runtimePaths(dataDir).directory)) {
     this.paths = runtimePaths(dataDir);
     this.report = runtimeReporter("service", diagnostics);
-    this.tunnels = new TunnelHost(dataDir, { wrap: () => {
-      const i = this.isolation;
-      return i.mode === "isolated" ? (file, args) => ({ file: i.setpriv, args: ["--inh-caps=-all", "--ambient-caps=-all", "--", file, ...args] }) : null;
-    } });
+    this.tunnels = new TunnelHost(dataDir, { wrap: () => this.unprivileged });
     // Subscribe before serving; state is sent along with every event, before its consumers run.
     for (const event of EVENTS) this.agent.on(event, (...args: unknown[]) => {
       for (const broadcast of this.broadcasts) broadcast(event, args);
@@ -77,6 +75,15 @@ export class RuntimeService {
     return free;
   }
 
+  /** Frees a server's game account; files that stay behind must not belong to the next server that gets it. */
+  private async releaseSlot(id: string) {
+    const slot = this.slotOf(id);
+    if (!slot) return;
+    await killLeftovers(slot.uid);
+    const directory = this.records[id]!.spec.directory;
+    if (await fs.access(directory).then(() => true, () => false)) await releaseServerDirectory(directory, slot, this.dataDir).catch((error) => this.report("release-failed", error));
+  }
+
   /** Spawns a server, on isolated hosts under its own account with a prepared directory. */
   private limitHooks(id: string, spec: Spec): LaunchHooks | undefined {
     const limits = spec.limits;
@@ -102,7 +109,7 @@ export class RuntimeService {
       if (this.agent.isRunning(id)) throw new Error("The server is already running");
       return this.agent.start(id, spec, wrap, this.limitHooks(id, spec));
     }
-    if (isolation.mode !== "isolated") return this.agent.start(id, spec, undefined, this.limitHooks(id, spec));
+    if (isolation.mode !== "isolated") return this.agent.start(id, spec, this.unprivileged ?? undefined, this.limitHooks(id, spec));
     const slot = this.assignSlot(id);
     await this.persist();
     await killLeftovers(slot.uid);
@@ -146,6 +153,8 @@ export class RuntimeService {
       this.token = crypto.randomBytes(32).toString("hex");
       await fs.writeFile(this.paths.token, this.token + "\n", { mode: 0o600, flag: "wx" });
     }
+    // From now on the dashboard proves that it knows the token instead of sending it, and expects the same of the runtime.
+    await fs.writeFile(this.paths.handshake, HANDSHAKE + "\n", { mode: 0o600 });
     // Never unlink a listening socket. A crashed Unix service may have left a dead socket inode.
     if (process.platform !== "win32") {
       const alive = await new Promise<boolean>((resolve, reject) => {
@@ -164,6 +173,7 @@ export class RuntimeService {
     });
     if (process.platform !== "win32") await fs.chmod(this.paths.endpoint, 0o600);
     this.isolation = await this.detect();
+    this.unprivileged = await withoutCapabilities();
     this.limiter = await this.detectLimits();
     if (this.isolation.mode === "isolated") {
       // Game accounts share files with the dashboard through their group, never through "other".
@@ -197,6 +207,7 @@ export class RuntimeService {
     this.peers.add(socket);
     socket.on("error", (error) => this.report("peer-socket-error", error));
     let authenticated = false;
+    let challenge = "";
     let session = "";
     let sequence = 0;
     const watches = new Map<string, () => void>();
@@ -209,8 +220,14 @@ export class RuntimeService {
     const tunnelExit = (tunnel: TunnelProcess) => void send({ type: "tunnel", tunnel, ended: true });
     const send = channel(socket, (m) => {
       if (!authenticated) {
-        if (!this.initialized || m.type !== "hello" || m.protocol !== RUNTIME_PROTOCOL || typeof m.token !== "string" || Buffer.byteLength(m.token) !== Buffer.byteLength(this.token) ||
-            !crypto.timingSafeEqual(Buffer.from(m.token), Buffer.from(this.token))) { this.report("peer-handshake-rejected"); socket.destroy(); return; }
+        if (this.initialized && m.type === "hello" && m.protocol === RUNTIME_PROTOCOL && typeof m.nonce === "string" && /^[a-f0-9]{32,64}$/.test(m.nonce) && !challenge) {
+          challenge = m.nonce + crypto.randomBytes(24).toString("hex");
+          send({ type: "challenge", nonce: challenge.slice(m.nonce.length), proof: handshakeProof(this.token, "runtime", challenge) });
+          return;
+        }
+        const proven = !!challenge && typeof m.proof === "string" && sameText(m.proof, handshakeProof(this.token, "dashboard", challenge));
+        if (!proven && (!this.initialized || m.type !== "hello" || m.protocol !== RUNTIME_PROTOCOL || typeof m.token !== "string" || Buffer.byteLength(m.token) !== Buffer.byteLength(this.token) ||
+            !crypto.timingSafeEqual(Buffer.from(m.token), Buffer.from(this.token)))) { this.report("peer-handshake-rejected"); socket.destroy(); return; }
         authenticated = true;
         clearTimeout(deadline);
         session = crypto.randomUUID();
@@ -249,6 +266,8 @@ export class RuntimeService {
               break;
             case "checkPaths":
               if (typeof m.directory !== "string" || typeof m.javaPath !== "string" || m.directory.length > 4096 || m.javaPath.length > 4096) throw new Error("Invalid runtime paths");
+              // Runs the given program with the runtime's privileges; only Windows needs this answer.
+              if (process.platform !== "win32") throw new Error("Unsupported runtime operation");
               result = await this.agent.checkPaths(m.directory, m.javaPath);
               break;
             case "configure": {
@@ -277,7 +296,7 @@ export class RuntimeService {
               if (m.path !== undefined && (typeof m.path !== "string" || m.path.length > 4096)) throw new Error("Invalid path");
               const slot = this.slotOf(id);
               // Without an account the dashboard owns every file already.
-              if (entry && slot) await shareServerPath(entry.spec.directory, (m.path as string | undefined) ?? "", slot, this.dataDir);
+              if (entry && slot && this.isolation.mode === "isolated") await shareServerPath(this.isolation.setpriv, entry.spec.directory, (m.path as string | undefined) ?? "", slot, this.dataDir);
               break;
             }
             case "limits": {
@@ -307,6 +326,7 @@ export class RuntimeService {
             case "unwatch": watches.get(id)?.(); watches.delete(id); break;
             case "forget":
               await this.agent.forget(id);
+              await this.releaseSlot(id);
               delete this.records[id];
               await this.persist();
               if (this.isolation.mode === "token") await this.isolation.windows.forget(id);

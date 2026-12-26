@@ -26,7 +26,8 @@ export interface Gateway {
 const SSDP = { address: "239.255.255.250", port: 1900 };
 const SERVICES = ["urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"];
 const TARGETS = ["urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2", ...SERVICES.slice(1)];
-const MAX_BODY = 512 * 1024;
+/** Router descriptions are a few KB; anything on the network can answer, so there is no reason to read more. */
+const MAX_BODY = 64 * 1024;
 
 function request(url: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; body: string; localAddress: string }> {
   return new Promise((resolve, reject) => {
@@ -50,11 +51,23 @@ function request(url: string, opts: { method?: string; headers?: Record<string, 
   }) as Promise<{ status: number; body: string; localAddress: string }>;
 }
 
-const tag = (xml: string, name: string) => new RegExp(`<(?:[\\w-]+:)?${name}(?:\\s[^>]*)?>\\s*([^<]*?)\\s*</(?:[\\w-]+:)?${name}>`, "i").exec(xml)?.[1]?.replace(/&amp;/g, "&") ?? null;
+/** The text of the first element with this name, whatever its namespace prefix. */
+function tag(xml: string, name: string): string | null {
+  const wanted = name.toLowerCase();
+  for (let at = xml.indexOf("<"); at >= 0; at = xml.indexOf("<", at + 1)) {
+    const head = /^<(?:[\w-]{1,40}:)?([\w-]{1,60})[\s>]/.exec(xml.slice(at, at + 110));
+    if (head?.[1]!.toLowerCase() !== wanted) continue;
+    const open = xml.indexOf(">", at);
+    const end = xml.indexOf("<", open);
+    if (open < 0 || end < 0) return null;
+    return xml.slice(open + 1, end).trim().replace(/&amp;/g, "&");
+  }
+  return null;
+}
 
 /** The port-forwarding service in a router's description, with its address on that same router. */
 export function parseGateway(xml: string, location: string): { controlUrl: string; serviceType: string } | null {
-  const services = [...xml.matchAll(/<service>([\s\S]*?)<\/service>/gi)].map((m) => ({ type: tag(m[1]!, "serviceType"), control: tag(m[1]!, "controlURL") }));
+  const services = xml.split(/<service>/i).slice(1, 100).map((part) => part.split(/<\/service>/i, 1)[0]!).map((s) => ({ type: tag(s, "serviceType"), control: tag(s, "controlURL") }));
   for (const wanted of SERVICES) {
     const s = services.find((x) => x.type === wanted && x.control);
     if (!s) continue;

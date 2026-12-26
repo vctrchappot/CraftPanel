@@ -8,6 +8,13 @@ import type { RuntimeAgent } from "./agent";
 
 /** Increment for incompatible wire changes, independently of dashboard releases. */
 export const RUNTIME_PROTOCOL = 1;
+/**
+ * How the two sides recognise each other, noted next to the token by runtimes that support it. A dashboard that finds
+ * the note never sends the token itself: on Windows any program could be listening under the pipe's name.
+ */
+export const HANDSHAKE = "hmac-sha256";
+export const handshakeProof = (token: string, side: "runtime" | "dashboard", nonces: string) => crypto.createHmac("sha256", token).update(`${side}:${nonces}`).digest("hex");
+export const sameText = (a: string, b: string) => Buffer.byteLength(a) === Buffer.byteLength(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 export const COMMAND_TTL_MS = 5000;
 export type RuntimeInfo = ReturnType<RuntimeAgent["info"]>;
@@ -32,6 +39,7 @@ export function runtimePaths(dataDir: string) {
   return {
     directory,
     token: path.join(directory, "token"),
+    handshake: path.join(directory, "handshake"),
     registry: path.join(directory, "servers.json"),
     endpoint: process.platform === "win32" ? `\\\\.\\pipe\\craftpanel-runtime-${hash}` : socketAlias ? path.join(socketAlias, "control.sock") : socket,
     socketAlias,

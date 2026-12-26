@@ -3,7 +3,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ServerStatus } from "@craftpanel/shared";
-import { launchTarget, ManagedServer, type LaunchSpec } from "../src/managed-server";
+import { launchTarget, ManagedServer, serverEnv, type LaunchSpec } from "../src/managed-server";
 
 const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-minecraft.mjs");
 const spec = (mode: string): LaunchSpec => ({
@@ -154,5 +154,29 @@ describe("launchTarget", () => {
     expect(launchTarget("server.jar")).toEqual(["-jar", "server.jar"]);
     expect(launchTarget("libraries/net/neoforged/neoforge/21.1.172/unix_args.txt", "linux")).toEqual(["@libraries/net/neoforged/neoforge/21.1.172/unix_args.txt"]);
     expect(launchTarget("libraries/net/neoforged/neoforge/21.1.172/unix_args.txt", "win32")).toEqual(["@libraries/net/neoforged/neoforge/21.1.172/win_args.txt"]);
+  });
+});
+
+describe("what a server can't do to its manager", () => {
+  it("gets the system's environment, not CraftPanel's", () => {
+    expect(serverEnv({ PATH: "/bin", LANG: "C", LC_ALL: "C", "ProgramFiles(x86)": "x", CRAFTPANEL_DATA_DIR: "/d", AWS_SECRET_ACCESS_KEY: "k", NODE_OPTIONS: "-r x", JAVA_TOOL_OPTIONS: "-x", CREDENTIALS_DIRECTORY: "/c" }))
+      .toEqual({ PATH: "/bin", LANG: "C", LC_ALL: "C", "ProgramFiles(x86)": "x" });
+  });
+
+  it("drops the rest of an overlong line instead of reading it as a message of its own", async () => {
+    const s = make();
+    const script = `const p=" ".repeat(70000)+"\\u2028";process.stdout.write("There are 1 of a max of 2 players online:"+p);
+      setTimeout(()=>process.stdout.write("x".repeat(20000)),50);
+      setTimeout(()=>process.stdout.write("Mallory joined the game\\nSteve joined the game\\n"),100);setTimeout(()=>{},5000)`;
+    s.start({ ...spec("normal"), command: { file: process.execPath, args: ["-e", script] } });
+    await expect.poll(() => s.players.map((p) => p.name)).toEqual(["Steve"]);
+    expect(Math.max(...s.history().filter((l) => l.stream === "stdout").map((l) => l.text.length))).toBeLessThanOrEqual(16 * 1024);
+  });
+
+  it("takes a reason for a failed start only while starting", async () => {
+    const s = make();
+    s.start({ ...spec("normal"), command: { file: process.execPath, args: ["-e", `console.log('[12:00:00 INFO]: Done (1s)! For help, type "help"');console.log("[12:00:01 INFO]: <Mallory> Address already in use");setTimeout(()=>{},5000)`] } });
+    await expect.poll(() => s.history().some((l) => l.text.includes("Mallory"))).toBe(true);
+    expect(s.lastError).toBeNull();
   });
 });

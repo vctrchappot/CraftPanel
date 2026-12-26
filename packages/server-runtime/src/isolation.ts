@@ -63,11 +63,28 @@ export async function detectIsolation(env: NodeJS.ProcessEnv = process.env, data
   const status = await fs.readFile("/proc/self/status", "utf8").catch(() => "");
   const effective = BigInt("0x" + (/^CapEff:\s*([0-9a-f]+)/m.exec(status)?.[1] ?? "0"));
   if (!REQUIRED_CAPS.every((cap) => (effective >> BigInt(cap)) & 1n)) return { mode: "shared", reason: "The runtime service lacks the capabilities for per-server accounts" };
-  let setpriv = "";
-  for (const candidate of ["/usr/bin/setpriv", "/bin/setpriv"]) if (await fs.access(candidate).then(() => true, () => false)) { setpriv = candidate; break; }
+  const setpriv = await findSetpriv();
   if (!setpriv) return { mode: "shared", reason: "setpriv (util-linux) is missing" };
   slots.sort((a, b) => a.index - b.index);
   return { mode: "isolated", setpriv, slots };
+}
+
+async function findSetpriv(): Promise<string | null> {
+  for (const candidate of ["/usr/bin/setpriv", "/bin/setpriv"]) if (await fs.access(candidate).then(() => true, () => false)) return candidate;
+  return null;
+}
+
+/**
+ * The runtime service holds its capabilities as ambient ones, which every program it starts would inherit. Returns how
+ * to start a program without them, null when there are none, and fails when they can't be dropped.
+ */
+export async function withoutCapabilities(status?: string): Promise<((file: string, args: string[]) => { file: string; args: string[] }) | null> {
+  if (process.platform !== "linux" && status === undefined) return null;
+  const text = status ?? await fs.readFile("/proc/self/status", "utf8");
+  if (/^CapAmb:\s*0+\s*$/m.test(text) || !/^CapAmb:/m.test(text)) return null;
+  const setpriv = await findSetpriv();
+  if (!setpriv) return () => { throw new Error("setpriv (util-linux) is missing; without it a server would inherit the runtime service's privileges, so none is started"); };
+  return (file, args) => ({ file: setpriv, args: ["--inh-caps=-all", "--ambient-caps=-all", "--", file, ...args] });
 }
 
 /** Runs `file args` as the slot's account without groups or capabilities. */
@@ -102,8 +119,8 @@ export async function killLeftovers(uid: number): Promise<number> {
 /**
  * Gives the slot's group read/write access to the whole server directory, closes it to
  * everyone else, and makes new entries inherit the group (setgid directories). Owners stay.
- * Symlinks are never followed; leftover game processes must be gone first so nothing can
- * swap an entry for a link while this runs.
+ * Symlinks are never followed. This runs with the runtime's privileges, so leftover game processes
+ * must be gone first: nothing may swap an entry for a link meanwhile.
  */
 export async function prepareServerDirectory(directory: string, slot: GameSlot, dataDir: string): Promise<void> {
   await shareTree(await serverRoot(directory, dataDir), slot.gid);
@@ -120,26 +137,51 @@ async function serverRoot(directory: string, dataDir: string) {
   return root;
 }
 
+/** Hands a directory back to CraftPanel's own account, before its game account goes to another server. */
+export async function releaseServerDirectory(directory: string, slot: GameSlot, dataDir: string): Promise<void> {
+  const stack = [await serverRoot(directory, dataDir)];
+  while (stack.length) {
+    const file = stack.pop()!;
+    const st = await fs.lstat(file).catch(() => null);
+    if (!st) continue;
+    if (st.uid === slot.uid || st.gid === slot.gid) await fs.lchown(file, st.uid === slot.uid ? process.getuid!() : -1, st.gid === slot.gid ? process.getgid!() : -1);
+    if (st.isDirectory()) for (const name of await fs.readdir(file)) stack.push(path.join(file, name));
+  }
+}
+
+/**
+ * Gives the group access to what this account owns below argv[1], without following links. Plain JavaScript for `node -e`:
+ * it runs as the game account, so a plugin that swaps entries meanwhile can only reach what it could change anyway.
+ */
+export const SHARE_SCRIPT = `const fs=require("fs"),path=require("path"),me=process.getuid(),gid=process.getgid();
+const stack=[process.argv[1]];
+while(stack.length){const file=stack.pop();try{
+const st=fs.lstatSync(file),dir=st.isDirectory();
+if(st.uid===me&&(dir||st.isFile())){
+if(st.gid!==gid)fs.lchownSync(file,-1,gid);
+const mode=st.mode&0o7777,want=dir?(mode&0o700)|0o2070:(mode&0o700)|0o060|(mode&0o100?0o010:0);
+if(mode!==want)fs.chmodSync(file,want)}
+if(dir)for(const name of fs.readdirSync(file))stack.push(path.join(file,name));
+}catch(e){if(!["ENOENT","EACCES","EPERM","ENOTDIR"].includes(e.code))throw e}}`;
+
 /**
  * Shares one entry (recursively for directories) of a running server with the dashboard.
  * Minecraft writes level.dat and player data through Java temp files, which are always 0600.
- * The game may race this by swapping entries for links; chmod then only adds group bits to a
- * file of the link's target group (never the game's), and ProtectSystem limits it to the data directory.
  */
-export async function shareServerPath(directory: string, rel: string, slot: GameSlot, dataDir: string): Promise<void> {
+export async function shareServerPath(setpriv: string, directory: string, rel: string, slot: GameSlot, dataDir: string): Promise<void> {
   const root = await serverRoot(directory, dataDir);
   const target = path.resolve(root, rel || ".");
   if (target !== root && !target.startsWith(root + path.sep)) throw new Error("Path is outside the server directory");
-  // No links on the way down; the entry itself is never followed.
-  for (let p = root; p !== target;) {
-    p = path.join(p, path.relative(p, target).split(path.sep)[0]);
-    const st = await fs.lstat(p).catch(() => null);
-    if (!st) return;
-    if (st.isSymbolicLink()) return;
+  const { file, args } = asGameAccount(setpriv, slot, process.execPath, ["-e", SHARE_SCRIPT, target]);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await run(file, args, { cwd: "/", timeout: 300_000, maxBuffer: 64 * 1024, env: { PATH: process.env.PATH } });
+      return;
+    } catch (error) {
+      // Stopping the server ends everything its account runs, this included.
+      if ((error as { signal?: string }).signal !== "SIGKILL" || attempt >= 3) throw new Error(`The files of this server could not be shared with the dashboard: ${(error as Error).message.split("\n").slice(0, 2).join(" ")}`);
+    }
   }
-  const st = await fs.lstat(target);
-  if (st.isDirectory()) await shareTree(target, slot.gid);
-  else await fixEntry(target, slot.gid, st);
 }
 
 async function shareTree(root: string, gid: number) {

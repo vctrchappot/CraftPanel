@@ -1,4 +1,3 @@
-import fsp from "node:fs/promises";
 import path from "node:path";
 import { SOFTWARE_INFO, softwareLabel, type ServerSoftware } from "@craftpanel/shared";
 import { getProvider } from "@craftpanel/minecraft-providers";
@@ -30,8 +29,8 @@ export const separateDimensionLayout = (software: ServerSoftware) => SOFTWARE_IN
 /** Paper dimension folders that need to move into their world for Vanilla/Fabric. */
 export async function findSplitDimensions(sb: ServerSandbox): Promise<DimensionMove[]> {
   const moves: DimensionMove[] = [];
-  for (const e of await fsp.readdir(sb.root, { withFileTypes: true }).catch(() => [])) {
-    if (!e.isDirectory()) continue;
+  for (const e of await sb.entries("").catch(() => [])) {
+    if (!e.dir) continue;
     for (const d of SPLIT_DIMENSIONS) {
       if (!e.name.endsWith(d.suffix)) continue;
       const world = e.name.slice(0, -d.suffix.length);
@@ -57,11 +56,7 @@ export async function mergeSplitDimensions(sb: ServerSandbox): Promise<Dimension
 }
 
 async function hasEntries(sb: ServerSandbox, rel: string) {
-  try {
-    return (await fsp.readdir(await sb.resolve(rel))).length > 0;
-  } catch {
-    return false;
-  }
+  return (await sb.names(rel)).length > 0;
 }
 
 /** Mojang's version manifest is ordered newest first; Paper, Purpur and Fabric use the same ids. Unknown ids compare numerically. */
@@ -89,11 +84,7 @@ export interface SwitchPreview {
 }
 
 async function countJars(sb: ServerSandbox, dir: string) {
-  try {
-    return (await fsp.readdir(await sb.resolve(dir))).filter((f) => f.endsWith(".jar") && f !== "CraftPanelInfo.jar").length;
-  } catch {
-    return 0;
-  }
+  return (await sb.names(dir)).filter((f) => f.endsWith(".jar") && f !== "CraftPanelInfo.jar").length;
 }
 
 /** What a switch from the current software/version to another one does, in words for the dashboard. */

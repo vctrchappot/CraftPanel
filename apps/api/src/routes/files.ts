@@ -7,13 +7,12 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { AppError, badRequest, fileRenameSchema, fileWriteSchema, filePathSchema } from "@craftpanel/shared";
 import { createZip, extractZip } from "@craftpanel/backup";
+import { guardManaged, isManagedFile } from "../services/managed-files";
 import { actorOf, noContent, requirePermission, type AppContext } from "../context";
 import { parse } from "../validate";
 
 type P = { Params: { id: string }; Querystring: { path?: string } };
 
-/** Files whose modification while the server runs is likely to be overwritten or unsafe. */
-const PROTECTED = new Set([".craftpanel"]);
 
 /**
  * Sandboxed file manager. Every path goes through ServerSandbox, which
@@ -21,30 +20,26 @@ const PROTECTED = new Set([".craftpanel"]);
  */
 export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
   const sandbox = async (id: string) => ctx.servers.sandbox(await ctx.servers.row(id));
-  const guard = (rel: string) => {
-    const top = rel.replace(/\\/g, "/").replace(/^\/+/, "").split("/")[0];
-    if (PROTECTED.has(top)) throw new AppError(403, "forbidden", "This file is managed by CraftPanel");
-  };
 
   app.get<P>("/api/servers/:id/files", async (req) => {
     requirePermission(req, "files.read");
     const sb = await sandbox(req.params.id);
     const rel = req.query.path ?? "";
-    return { path: rel, entries: (await sb.list(rel)).filter((e) => !PROTECTED.has(e.name)) };
+    return { path: rel, entries: (await sb.list(rel)).filter((e) => !isManagedFile(e.path)) };
   });
 
   app.get<P>("/api/servers/:id/files/content", async (req) => {
     requirePermission(req, "files.read");
     const sb = await sandbox(req.params.id);
     const rel = parse(z.string().min(1).max(4096), req.query.path);
-    guard(rel);
+    guardManaged(rel);
     return { path: rel, content: await sb.readText(rel) };
   });
 
   app.put<P>("/api/servers/:id/files/content", async (req, reply) => {
     requirePermission(req, "files.write");
     const body = parse(fileWriteSchema, req.body);
-    guard(body.path);
+    guardManaged(body.path);
     const sb = await sandbox(req.params.id);
     await sb.writeText(body.path, body.content);
     await ctx.activity.audit(actorOf(req), "file.write", req.params.id, { path: body.path });
@@ -55,18 +50,17 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
     requirePermission(req, "files.read");
     const sb = await sandbox(req.params.id);
     const rel = parse(z.string().max(4096), req.query.path ?? "");
-    guard(rel);
-    const abs = await sb.resolve(rel);
-    const st = await fsp.stat(abs);
+    guardManaged(rel);
+    const st = await sb.stat(rel);
     if (st.isDirectory()) {
       // Directories are zipped on the fly into a temp file.
       const tmp = path.join(ctx.config.layout.tmp, `dl-${crypto.randomUUID()}.zip`);
       await ctx.servers.shareFiles(await ctx.servers.row(req.params.id), rel);
-      await createZip({ sourceDir: abs, destination: tmp, exclude: (r) => /(^|\/)session\.lock$/.test(r) || PROTECTED.has(r) });
+      await createZip({ sourceDir: rel ? sb.sub(rel) : sb, destination: tmp, exclude: (r) => /(^|\/)session\.lock$/.test(r) || isManagedFile(rel ? `${rel}/${r}` : r) });
       const size = (await fsp.stat(tmp)).size;
       const stream = fs.createReadStream(tmp);
       stream.on("close", () => void fsp.rm(tmp, { force: true }));
-      const name = (path.basename(abs) || "server").replace(/[^A-Za-z0-9_.-]/g, "_");
+      const name = (path.posix.basename(rel.replace(/\\/g, "/")) || "server").replace(/[^A-Za-z0-9_.-]/g, "_");
       return reply.header("Content-Type", "application/zip").header("Content-Length", size).header("Content-Disposition", `attachment; filename="${name}.zip"`).send(stream);
     }
     const { stream, size, name } = await sb.openRead(rel);
@@ -82,13 +76,13 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
     requirePermission(req, "files.write");
     const sb = await sandbox(req.params.id);
     const dir = req.query.path ?? "";
-    guard(dir);
+    guardManaged(dir);
     const part = await req.file({ limits: { fileSize: 2 * 1024 ** 3, files: 1 } });
     if (!part) throw badRequest("No file uploaded");
     const filename = path.basename(part.filename).replace(/[\\/:*?"<>|\0]/g, "_");
     if (!filename || filename === "." || filename === "..") throw badRequest("Invalid file name");
     const rel = dir ? `${dir.replace(/\/+$/, "")}/${filename}` : filename;
-    guard(rel);
+    guardManaged(rel);
 
     if (req.query.extract === "true") {
       if (!filename.toLowerCase().endsWith(".zip")) throw badRequest("Only .zip archives can be extracted");
@@ -97,7 +91,8 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
       try {
         await pipeline(part.file, fs.createWriteStream(tmp));
         if (part.file.truncated) throw new AppError(413, "too_large", "File too large");
-        await extractZip({ file: tmp, destination: await sb.resolve(dir) });
+        if (dir) await sb.mkdir(dir);
+        await extractZip({ file: tmp, destination: dir ? sb.sub(dir) : sb, filter: (name) => !isManagedFile(dir ? `${dir}/${name}` : name) });
       } finally {
         await fsp.rm(tmp, { force: true });
       }
@@ -119,7 +114,7 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>("/api/servers/:id/files/mkdir", async (req, reply) => {
     requirePermission(req, "files.write");
     const body = parse(filePathSchema, req.body);
-    guard(body.path);
+    guardManaged(body.path);
     await (await sandbox(req.params.id)).mkdir(body.path);
     return noContent(reply);
   });
@@ -127,8 +122,8 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
   app.post<P>("/api/servers/:id/files/rename", async (req, reply) => {
     requirePermission(req, "files.write");
     const body = parse(fileRenameSchema, req.body);
-    guard(body.from);
-    guard(body.to);
+    guardManaged(body.from);
+    guardManaged(body.to);
     await (await sandbox(req.params.id)).rename(body.from, body.to);
     await ctx.activity.audit(actorOf(req), "file.rename", req.params.id, body);
     return noContent(reply);
@@ -137,7 +132,7 @@ export async function fileRoutes(app: FastifyInstance, ctx: AppContext) {
   app.delete<P>("/api/servers/:id/files", async (req, reply) => {
     requirePermission(req, "files.write");
     const rel = parse(z.string().min(1).max(4096), req.query.path);
-    guard(rel);
+    guardManaged(rel);
     const r = await ctx.servers.row(req.params.id);
     if (ctx.servers.agent.isRunning(r.id) && /\.jar$/i.test(rel) && !rel.includes("/")) throw badRequest("Stop the server before deleting its jar");
     await ctx.servers.sandbox(r).remove(rel);

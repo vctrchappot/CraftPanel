@@ -5,6 +5,7 @@ import { pipeline } from "node:stream/promises";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { actorOf, noContent, requirePermission, type AppContext } from "../context";
+import { assertLocalName } from "../deployment";
 import { parse } from "../validate";
 import { AppError } from "@craftpanel/shared";
 import { createRestoreWorkspace } from "../setup-restore-transaction";
@@ -18,6 +19,7 @@ export async function appBackupRoutes(app: FastifyInstance, ctx: AppContext) {
     let started = false;
     try {
       const token = req.headers["x-setup-token"];
+      assertLocalName(req, ctx.config);
       ctx.setup.assertFresh(typeof token === "string" ? token : undefined);
       work = await createRestoreWorkspace(ctx.config.layout);
       const file = path.join(work, "uploaded-backup");

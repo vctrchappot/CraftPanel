@@ -73,7 +73,7 @@ export class BedrockService {
     text = setYamlKey(text, ["java", "auth-type"], "floodgate");
     const tunnel = t.playitBedrockEnabled ? t.playitBedrockAddress : null;
     // Geyser may have rewritten the list with one entry per line. An address someone entered for their own port forwarding is left alone.
-    if (tunnel || /^ +advertise-addresses:(?: *\[[^\]]*|(?:\s+- .*)*?\s+- .*)\b(?:ply|playit)\.gg/m.test(text)) {
+    if (tunnel || advertisesPlayit(text)) {
       const local = lanAddresses().filter((a) => a.kind === "lan").map((a) => `${a.address}:${t.bedrockPort}`);
       text = setYamlKey(text, ["bedrock", "signaling", "advertise-addresses"], tunnel ? JSON.stringify([...local, tunnel]) : "[]");
     }
@@ -104,6 +104,17 @@ export class BedrockService {
     for (let port = BEDROCK_PORT; port < BEDROCK_PORT + 100; port++) if (!used.has(port) && (await isPortAvailable(port)) && (await udpFree(port))) return port;
     throw conflict("No free port for Bedrock players was found");
   }
+}
+
+/** Whether Geyser's `advertise-addresses` (in one line or one entry per line) still names a playit.gg tunnel. */
+export function advertisesPlayit(yaml: string): boolean {
+  const lines = yaml.split("\n").map((l) => l.trim());
+  let at = lines.findIndex((l) => l.startsWith("advertise-addresses:"));
+  if (at < 0) return false;
+  const entries = [lines[at]!];
+  const inline = lines[at]!.includes("[");
+  while (++at < lines.length && (inline ? !entries.at(-1)!.includes("]") : lines[at]!.startsWith("-"))) entries.push(lines[at]!);
+  return entries.some((l) => /\b(?:ply|playit)\.gg/.test(l));
 }
 
 function udpFree(port: number): Promise<boolean> {

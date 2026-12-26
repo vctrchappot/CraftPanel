@@ -1,7 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { ServerSoftware } from "@craftpanel/shared";
-import { extractZip, listZip, readZipEntry } from "@craftpanel/backup";
+import { extractZip, listZip, readZipEntry, SafeDir, type FileRef } from "@craftpanel/backup";
 import { download, fetchJson } from "./download";
 
 const MODRINTH = "https://api.modrinth.com/v2";
@@ -99,7 +99,7 @@ function isPackUrl(url: unknown): url is string {
 }
 
 /** Read and validate modrinth.index.json from a .mrpack file. */
-export async function readModpack(file: string): Promise<{ index: MrpackIndex; info: ModpackInfo }> {
+export async function readModpack(file: FileRef): Promise<{ index: MrpackIndex; info: ModpackInfo }> {
   let buf: Buffer | null;
   try {
     buf = await readZipEntry(file, "modrinth.index.json", 16 * 1024 * 1024);
@@ -125,13 +125,11 @@ export interface ModpackInstallProgress {
 /**
  * Put a pack's server files into `directory`: every file not marked server-unsupported is
  * downloaded from an allowed host and checked against its SHA-512, then `overrides/` and
- * `server-overrides/` are extracted (safely; no absolute paths, `..` or symlinks). `resolve` maps a
- * pack path to a file inside `directory` (the server sandbox).
+ * `server-overrides/` are extracted (no absolute paths, `..` or links, and nothing is written through a link).
  */
 export async function installModpack(
-  file: string,
-  directory: string,
-  resolve: (rel: string) => Promise<string>,
+  file: FileRef,
+  directory: SafeDir,
   onProgress?: (p: ModpackInstallProgress) => void,
   signal?: AbortSignal,
 ): Promise<{ files: number; overrides: number }> {
@@ -143,7 +141,7 @@ export async function installModpack(
   const queue = [...server];
   const worker = async () => {
     for (let f = queue.shift(); f; f = queue.shift()) {
-      const destination = await resolve(f.path);
+      const destination = { dir: directory, rel: f.path };
       const urls = f.downloads.filter(isPackUrl);
       let lastError: unknown;
       for (const url of urls) {

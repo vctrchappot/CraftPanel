@@ -18,13 +18,13 @@ interface Addon {
 }
 
 /**
- * The add-on's message has to follow the log prefix directly, so nobody can plant another address through the chat.
- * "[12:00:00] [e4mc/INFO]: Domain assigned: …", "[12:00:00 INFO]: [connect] Your public address: …"
+ * The line has to look exactly as the add-on's own logger writes it, so nobody can plant another address through the
+ * chat or `/say`: those come from the server thread or without the add-on's name.
+ * "[12:00:00] [quic/INFO]: Domain assigned: …", "[12:00:00 INFO]: [connect] Your public address: …"
  */
-const PREFIX = String.raw`^(?:\[[^\]]*\]:?\s*)*(?:\([^)]*\)\s*)?`;
 const ADDRESS: Record<AddonTunnel, RegExp> = {
-  e4mc: new RegExp(String.raw`${PREFIX}Domain assigned: ((?:[a-z0-9-]+\.)+e4mc\.link)\s*$`, "i"),
-  minekube: new RegExp(String.raw`${PREFIX}Your public address: ((?:[a-z0-9-]+\.)+minekube\.net)\s*$`, "i"),
+  e4mc: /^\[[^\]]*\] \[(?!Server thread)[^\]/]*\/INFO\](?: \[[^\]]*\])?: (?:\([^)]*\) )?Domain assigned: ((?:[a-z0-9-]{1,63}\.){1,5}e4mc\.link)\s*$/i,
+  minekube: /^\[[^\]]*INFO\](?:: \[connect\]| \[connect\]:) Your public address: ([a-z0-9-]{1,63}\.play\.minekube\.net)\s*$/i,
 };
 export const addonAddress = (id: AddonTunnel, text: string): string | null => ADDRESS[id].exec(text)?.[1] ?? null;
 

@@ -31,6 +31,7 @@ import {
 import { eq, playerSessions, servers, and, isNull, type Database } from "@craftpanel/database";
 import { ensureLog4jConfig, getProvider, hasOwnLog4jSettings, installModpack, JavaManager, inspectJava, isJavaCompatible, log4shellMitigation } from "@craftpanel/minecraft-providers";
 import { PropertiesDocument } from "@craftpanel/config";
+import { isInside, SafeDir } from "@craftpanel/backup";
 import { isPortAvailable } from "@craftpanel/network";
 import { detectHost, freeDiskSpace, type RuntimeAgent, localArgsFile, ServerSandbox } from "@craftpanel/server-runtime";
 import type { z } from "zod";
@@ -45,6 +46,8 @@ import type { SettingsService } from "./settings";
 import type { JobHandle, JobService } from "./jobs";
 
 export type ServerRow = typeof servers.$inferSelect;
+/** The game's answer to `save-off`; anchored, so a chat message with the same words is no answer. */
+export const SAVE_OFF = /^(?:Automatic saving is now disabled|Saving is already turned off)/i;
 const MARKER = ".craftpanel";
 /** Samples kept per server for the Performance page: roughly an hour (one every 5 s, one more per tick query). */
 const METRICS_HISTORY = 1000;
@@ -122,6 +125,22 @@ export class ServerService {
     return row;
   }
 
+  private sizes = new Map<string, { at: number; bytes: Promise<number> }>();
+
+  /** Size of a server's folder. Counting a big world takes seconds, so the figure is shared for half a minute. */
+  storageBytes(row: ServerRow): Promise<number> {
+    const hit = this.sizes.get(row.id);
+    if (hit && Date.now() - hit.at < 30_000) return hit.bytes;
+    const bytes = this.sandbox(row).size();
+    this.sizes.set(row.id, { at: Date.now(), bytes });
+    return bytes;
+  }
+
+  /** Keeps what the map and proxy services decided about a server. */
+  async remember(id: string, patch: Partial<Pick<ServerRow, "mapState" | "proxyConfig" | "proxySecret">>): Promise<void> {
+    await this.db.update(servers).set(patch).where(eq(servers.id, id));
+  }
+
   async rows(): Promise<ServerRow[]> {
     return this.db.select().from(servers).orderBy(servers.createdAt);
   }
@@ -170,7 +189,8 @@ export class ServerService {
     let version: number | null = null;
     try {
       // A fixed file name inside the server's own folder; nothing user-supplied reaches this path.
-      version = Math.round(fs.statSync(path.join(row.directory, ICON_FILE)).mtimeMs);
+      const st = fs.lstatSync(path.join(row.directory, ICON_FILE));
+      version = st.isFile() ? Math.round(st.mtimeMs) : null;
     } catch {
       version = null;
     }
@@ -185,14 +205,7 @@ export class ServerService {
 
   async setIcon(row: ServerRow, png: Buffer, actor: Actor) {
     checkIcon(png);
-    const w = await this.sandbox(row).writeStream(ICON_FILE);
-    try {
-      await new Promise<void>((resolve, reject) => w.stream.once("error", reject).end(png, resolve));
-      await w.finalize();
-    } catch (err) {
-      await w.abort();
-      throw err;
-    }
+    await this.sandbox(row).writeFile(ICON_FILE, png);
     this.iconSeen.delete(row.id);
     // The game reads the icon when it starts.
     if (this.agent.isRunning(row.id)) this.restartRequired.add(row.id);
@@ -236,7 +249,7 @@ export class ServerService {
     const running = this.agent.isRunning(row.id);
     if (!running || !(await sandbox.exists(`plugins/${INFO_PLUGIN_FILE}`))) {
       const infoCommand = row.infoCommand ?? (await this.settings.get()).infoCommand;
-      const changed = await syncInfoPlugin(row.directory, infoCommand || rotation.frames.length > 0, undefined, infoCommand);
+      const changed = await syncInfoPlugin(sandbox, infoCommand || rotation.frames.length > 0, undefined, infoCommand);
       if (changed && running) this.restartRequired.add(row.id);
     }
     await this.activity.audit(actor, "server.motd_rotation", row.id);
@@ -280,17 +293,6 @@ export class ServerService {
     if (this.agent.connected && this.agent.identity?.isolation?.mode === "isolated") await this.agent.share(row.id, rel);
   }
 
-  /** Reads a file inside the server directory, sharing it first if the game account wrote it privately. */
-  async readServerFile(row: ServerRow, abs: string): Promise<Buffer> {
-    try {
-      return await fsp.readFile(abs);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EACCES") throw err;
-      await this.shareFiles(row, path.relative(await fsp.realpath(row.directory), abs));
-      return fsp.readFile(abs);
-    }
-  }
-
   // ---- creation & installation -------------------------------------------
 
   async create(input: z.output<typeof createServerSchema>, actor: Actor): Promise<ServerRow> {
@@ -313,6 +315,7 @@ export class ServerService {
     if (input.directory) {
       if (!path.isAbsolute(input.directory)) throw badRequest("Storage location must be an absolute path");
       directory = path.resolve(input.directory);
+      await this.checkLocation(directory, existing);
       try {
         const entries = await fsp.readdir(directory);
         if (entries.length) throw badRequest("The chosen storage location is not empty");
@@ -327,8 +330,9 @@ export class ServerService {
     if (disk && disk.free < 1024 ** 3) throw badRequest("Less than 1 GB of free disk space is available at the storage location");
 
     await fsp.mkdir(directory, { recursive: true });
-    await fsp.writeFile(path.join(directory, MARKER), JSON.stringify({ id, createdAt: new Date().toISOString() }));
-    if (pack) await this.modpacks.claim(pack.id, directory);
+    const files = new SafeDir(directory);
+    await files.writeFile(MARKER, JSON.stringify({ id, createdAt: new Date().toISOString() }));
+    if (pack) await this.modpacks.claim(pack.id, files);
 
     const proxy = SOFTWARE_INFO[input.software].proxy;
     // Initial server.properties from the wizard; Minecraft fills in the rest on first start. A proxy has none.
@@ -354,7 +358,7 @@ export class ServerService {
       set("view-distance", PRESET_INFO[input.performancePreset].viewDistance);
       set("simulation-distance", PRESET_INFO[input.performancePreset].simulationDistance);
     }
-    if (!proxy) await fsp.writeFile(path.join(directory, "server.properties"), "#Created by CraftPanel\n" + props.serialize());
+    if (!proxy) await files.writeFile("server.properties", "#Created by CraftPanel\n" + props.serialize());
 
     const now = Date.now();
     const [row] = await this.db
@@ -379,17 +383,56 @@ export class ServerService {
         autoStart: input.autoStart,
         installState: "pending",
         maxPlayers: input.maxPlayers,
+        mapState: "",
+        proxyConfig: "",
         createdAt: now,
         updatedAt: now,
       })
       .returning();
-    if (input.acceptEula && !proxy) await this.writeEula(directory, actor);
+    if (input.acceptEula && !proxy) await this.writeEula(files, actor);
     for (const hook of this.hooks.created) await hook(row, input);
     const from = pack ? `, modpack ${pack.info.name} ${pack.info.version}` : "";
     await this.activity.event(id, "server.created", `Server "${input.name}" created (${provider.label} ${input.mcVersion}${from})`, { actor });
     await this.activity.audit(actor, "server.create", id, { name: input.name, software: input.software, version: input.mcVersion, ...(pack ? { modpack: `${pack.info.name} ${pack.info.version}` } : {}) });
     void this.install(id, actor);
     return row;
+  }
+
+  /**
+   * A server's folder belongs to its game account once it runs. It must not lie among CraftPanel's own files, in or
+   * around another server's folder, or in the backups; links on the way there are followed before judging.
+   */
+  private async checkLocation(directory: string, existing: ServerRow[]) {
+    const real = await realLocation(directory);
+    const { root, servers: own } = this.config.layout;
+    const refuse = (what: string) => badRequest(`The storage location can't be ${what}`, "Choose a folder of its own, outside CraftPanel's data and other servers.");
+    const [dataRoot, serversRoot, backups] = await Promise.all([realLocation(root), realLocation(own), this.settings.get().then((s) => realLocation(s.backupDirectory || this.config.layout.backups))]);
+    if ((isInside(dataRoot, real) && (real === serversRoot || !isInside(serversRoot, real))) || isInside(real, dataRoot)) throw refuse("CraftPanel's own data folder");
+    if (isInside(backups, real) || isInside(real, backups)) throw refuse("the backup folder");
+    for (const s of existing) {
+      const other = await realLocation(s.directory);
+      if (isInside(other, real) || isInside(real, other)) throw refuse(`inside or around the folder of ${s.name}`);
+    }
+  }
+
+  /**
+   * CraftPanel runs the chosen Java itself (to ask for its version, for installers), so it has to be one of the
+   * runtimes found on this machine. Only somebody who configures CraftPanel may name another program, and nobody one
+   * that a game server could have written.
+   */
+  async checkJavaPath(javaPath: string, opts: { allowOther: boolean }): Promise<void> {
+    if ((await this.java.detect()).some((j) => j.path === javaPath)) return;
+    if (!opts.allowOther) throw new AppError(403, "java_not_listed", "Choose one of the installed Java runtimes", "Only people who may change CraftPanel's settings can use a Java from another place.");
+    if (!path.isAbsolute(javaPath)) throw badRequest("The Java path must be absolute");
+    if (!(await this.javaPathAllowed(javaPath))) throw badRequest("Java can't be run from CraftPanel's data or a server's folder");
+  }
+
+  private async javaPathAllowed(javaPath: string): Promise<boolean> {
+    const { root, java } = this.config.layout;
+    const real = await realLocation(javaPath);
+    if (isInside(await realLocation(java), real)) return true;
+    for (const dir of [root, ...(await this.rows()).map((r) => r.directory)]) if (isInside(await realLocation(dir), real)) return false;
+    return true;
   }
 
   private progress(p: InstallProgress) {
@@ -418,11 +461,11 @@ export class ServerService {
           // Java first: installers such as NeoForge's run on it.
           report("Checking Java runtime", null);
           const javaPath = await this.ensureJava(row.javaMajor, row.javaPath, report, ac.signal);
-          const result = await provider.install({ directory: row.directory, version: row.mcVersion, build: row.build, javaPath, onProgress: report, signal: ac.signal });
+          const result = await provider.install({ directory: this.sandbox(row), version: row.mcVersion, build: row.build, javaPath, onProgress: report, signal: ac.signal });
           const log4j = this.log4shell(row);
           if (log4j?.configFile) {
             report("Downloading Log4Shell protection", null);
-            await ensureLog4jConfig(row.directory, log4j.configFile, ac.signal);
+            await ensureLog4jConfig(this.sandbox(row), log4j.configFile, ac.signal);
           }
           await this.installPendingModpack(row, actor, ac.signal);
           // Publish installation completion only after the process owner has accepted its boot policy.
@@ -457,13 +500,14 @@ export class ServerService {
   private async installPendingModpack(row: ServerRow, actor: Actor, signal: AbortSignal) {
     const sb = this.sandbox(row);
     if (!(await sb.exists(PENDING_MODPACK))) return;
+    // Only a new server waits for a pack. Later a file of that name can only come from the server itself.
+    if (row.jarSha) return sb.remove(PENDING_MODPACK);
     const keep = async (rel: string) => [rel, await sb.readTextIfExists(rel)] as const;
     const before = await Promise.all([keep("server.properties"), keep("eula.txt"), keep(MARKER)]);
     const record = JSON.parse((await sb.readTextIfExists(MODPACK_RECORD)) ?? "{}") as { name?: string; version?: string };
     const result = await installModpack(
-      await sb.resolve(PENDING_MODPACK),
-      await sb.resolve("."),
-      (rel) => sb.resolve(rel),
+      { dir: sb, rel: PENDING_MODPACK },
+      sb,
       (p) => this.progress({ serverId: row.id, stage: p.stage, message: `${p.stage} (${p.done}/${p.total})`, percent: p.total ? Math.round((p.done / p.total) * 100) : null }),
       signal,
     );
@@ -489,7 +533,7 @@ export class ServerService {
 
   /** Resolve a Java executable compatible with `major`, downloading Temurin if necessary. */
   async ensureJava(major: number, preferred: string | null, report?: (stage: string, p: { received: number; total: number | null } | null) => void, signal?: AbortSignal): Promise<string> {
-    if (preferred) {
+    if (preferred && (await this.javaPathAllowed(preferred))) {
       const info = await inspectJava(preferred);
       if (info && isJavaCompatible(major, info.major)) return preferred;
     }
@@ -501,14 +545,14 @@ export class ServerService {
 
   async acceptEula(id: string, actor: Actor) {
     const row = await this.row(id);
-    await this.writeEula(row.directory, actor);
+    await this.writeEula(this.sandbox(row), actor);
     await this.db.update(servers).set({ eulaAccepted: true, eulaAcceptedAt: Date.now(), updatedAt: Date.now() }).where(eq(servers.id, id));
     await this.activity.audit(actor, "server.eula_accept", id);
   }
 
-  private async writeEula(directory: string, actor: Actor) {
-    await fsp.writeFile(
-      path.join(directory, "eula.txt"),
+  private async writeEula(files: SafeDir, actor: Actor) {
+    await files.writeFile(
+      "eula.txt",
       `#By changing the setting below to TRUE you are indicating your agreement to the EULA (https://aka.ms/MinecraftEULA).\n#Accepted via CraftPanel by ${actor.username ?? "unknown"} on ${new Date().toISOString()}\neula=true\n`,
     );
   }
@@ -542,15 +586,13 @@ export class ServerService {
       if (row.memoryMb > totalMb - 256) throw badRequest(`Allocated memory (${row.memoryMb} MB) exceeds this machine's capacity (${totalMb} MB)`);
       const disk = await freeDiskSpace(row.directory);
       if (disk && disk.free < 256 * 1024 ** 2) throw badRequest("Less than 256 MB of disk space is free. Free up space before starting the server.");
-      try {
-        await fsp.access(path.join(row.directory, localArgsFile(row.jarFile ?? "server.jar")));
-      } catch {
+      if (!(await this.sandbox(row).exists(localArgsFile(row.jarFile ?? "server.jar")))) {
         throw new AppError(409, "jar_missing", "The server jar is missing", "Reinstall the server software from the server settings.");
       }
 
       if (!SOFTWARE_INFO[row.software].proxy) {
         await this.syncManagedProperties(row);
-        await this.writeEula(row.directory, actor).catch(() => undefined);
+        await this.writeEula(this.sandbox(row), actor).catch(() => undefined);
         await this.syncInfoCommand(row);
       }
       for (const hook of this.hooks.beforeStart) await hook(row);
@@ -560,7 +602,7 @@ export class ServerService {
       const log4j = this.log4shell(row);
       if (log4j?.configFile) {
         try {
-          await ensureLog4jConfig(row.directory, log4j.configFile);
+          await ensureLog4jConfig(this.sandbox(row), log4j.configFile);
         } catch (err) {
           throw new AppError(
             502,
@@ -643,18 +685,13 @@ export class ServerService {
   async syncManagedProperties(row: ServerRow) {
     // A proxy's port lives in velocity.toml, written before every start.
     if (SOFTWARE_INFO[row.software].proxy) return;
-    const file = path.join(row.directory, "server.properties");
-    let text = "";
-    try {
-      text = await fsp.readFile(file, "utf8");
-    } catch {
-      /* will be created */
-    }
+    const sb = this.sandbox(row);
+    const text = (await sb.readTextIfExists("server.properties")) ?? "";
     const doc = PropertiesDocument.parse(text);
     doc.set("server-port", String(row.port));
     doc.set("server-ip", row.bindAddress);
     if (doc.get("query.port") === undefined || doc.get("enable-query") !== "true") doc.set("query.port", String(row.port));
-    await fsp.writeFile(file, doc.serialize());
+    await sb.writeText("server.properties", doc.serialize());
   }
 
   // ---- updates & deletion -------------------------------------------------
@@ -663,9 +700,9 @@ export class ServerService {
   async syncInfoCommand(row: ServerRow) {
     const enabled = row.infoCommand ?? (await this.settings.get()).infoCommand;
     try {
-      await syncInfoPack(row.directory, enabled, { software: row.software, mcVersion: row.mcVersion });
+      await syncInfoPack(this.sandbox(row), enabled, { software: row.software, mcVersion: row.mcVersion });
       const rotating = (await this.rotation(row)).frames.length > 0;
-      await syncInfoPlugin(row.directory, (enabled || rotating) && SOFTWARE_INFO[row.software].addons === "plugins", undefined, enabled);
+      await syncInfoPlugin(this.sandbox(row), (enabled || rotating) && SOFTWARE_INFO[row.software].addons === "plugins", undefined, enabled);
     } catch (err) {
       await this.activity.event(row.id, "server.info_command_failed", `Could not update the CraftPanel info command: ${(err as Error).message}`, { level: "warn" });
     }
@@ -681,7 +718,7 @@ export class ServerService {
     if (!enabled) return;
     const details = { software: row.software, mcVersion: row.mcVersion };
     // Only the datapack: the plugin jar is locked by the running server on Windows and changes rarely.
-    await syncInfoPack(row.directory, true, details);
+    await syncInfoPack(this.sandbox(row), true, details);
     if (this.agent.status(row.id) === "running") await this.agent.send(row.id, infoStorageCommand(details));
   }
 
@@ -730,12 +767,8 @@ export class ServerService {
       this.installs.get(id)?.abort();
       if (opts.deleteFiles) {
         // Only remove directories CraftPanel created (marker file present).
-        try {
-          await fsp.access(path.join(row.directory, MARKER));
-          await fsp.rm(row.directory, { recursive: true, force: true });
-        } catch {
-          throw badRequest("The server directory was not created by CraftPanel; refusing to delete files");
-        }
+        if (!(await this.sandbox(row).exists(MARKER))) throw badRequest("The server directory was not created by CraftPanel; refusing to delete files");
+        await new SafeDir(path.dirname(row.directory)).rm(path.basename(row.directory));
       }
       await this.db.delete(servers).where(eq(servers.id, id));
       await this.agent.forget(id);
@@ -768,10 +801,10 @@ export class ServerService {
     }
     // Remove the previous jar when the filename changed (Fabric's launcher starts the vanilla server.jar;
     // NeoForge's argument files live in libraries/, which the installer manages).
-    if (row.jarFile && after.jarFile !== row.jarFile && !(software === "fabric" && row.jarFile === "server.jar") && !row.jarFile.endsWith("_args.txt")) await fsp.rm(path.join(row.directory, row.jarFile), { force: true });
+    if (row.jarFile && after.jarFile !== row.jarFile && !(software === "fabric" && row.jarFile === "server.jar") && !row.jarFile.endsWith("_args.txt")) await this.sandbox(row).rm(row.jarFile, { force: true });
     // A NeoForge version change leaves the previous version's own folder behind; libraries it shares stay.
     const oldNeoForge = row.jarFile?.match(/^libraries\/net\/neoforged\/neoforge\/([\w.+-]+)\/(unix|win)_args\.txt$/)?.[1];
-    if (oldNeoForge && after.jarFile !== row.jarFile && oldNeoForge !== ".." && oldNeoForge !== ".") await fsp.rm(path.join(row.directory, "libraries", "net", "neoforged", "neoforge", oldNeoForge), { recursive: true, force: true });
+    if (oldNeoForge && after.jarFile !== row.jarFile && oldNeoForge !== ".." && oldNeoForge !== ".") await this.sandbox(row).rm(`libraries/net/neoforged/neoforge/${oldNeoForge}`, { force: true });
   }
 
   /** Metrics sampled since the server last started, oldest first. */
@@ -916,4 +949,18 @@ export class ServerService {
 
 function splitArgs(args: string): string[] {
   return args.trim() ? args.trim().split(/\s+/) : [];
+}
+
+/** The real place of a path that may not exist yet: the deepest existing part resolved, the rest appended. */
+async function realLocation(target: string): Promise<string> {
+  const rest: string[] = [];
+  for (let at = path.resolve(target); ; at = path.dirname(at)) {
+    try {
+      return path.join(await fsp.realpath(at), ...rest);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if ((code !== "ENOENT" && code !== "ENOTDIR") || path.dirname(at) === at) throw err;
+      rest.unshift(path.basename(at));
+    }
+  }
 }

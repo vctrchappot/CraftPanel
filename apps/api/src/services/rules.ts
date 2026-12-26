@@ -1,4 +1,3 @@
-import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -35,6 +34,7 @@ import type { MapService } from "./map";
 import type { MonitoringService } from "./monitoring";
 import type { NotificationService } from "./notifications";
 import type { ServerService } from "./servers";
+import { checkIcon, ICON_FILE, MAX_ICON_BYTES } from "./server-icon";
 import { SleepListener } from "./sleep-listener";
 
 type Row = typeof rules.$inferSelect;
@@ -359,14 +359,15 @@ export class RuleService {
   /** Stand on the server's port until a player tries to join. */
   private async arm(row: ServerRow, ruleId: string, quiet = false) {
     await this.disarm(row.id, false);
-    const icon = await fsp.readFile(path.join(row.directory, "server-icon.png")).catch(() => null);
+    // Shown to everyone who asks, so only a real icon goes out, not whatever lies there under its name.
+    const icon = await this.servers.sandbox(row).readFile(ICON_FILE, MAX_ICON_BYTES).then((png) => (checkIcon(png), png)).catch(() => null);
     const listener = await SleepListener.open({
       port: row.port,
       host: row.bindAddress || "0.0.0.0",
       versionName: `${SOFTWARE_INFO[row.software].label} ${row.mcVersion}`,
       maxPlayers: row.maxPlayers,
-      favicon: icon && icon.length < 100_000 ? `data:image/png;base64,${icon.toString("base64")}` : null,
-      onWake: (remote) => void this.wake(row.id, ruleId, remote),
+      favicon: icon ? `data:image/png;base64,${icon.toString("base64")}` : null,
+      onWake: () => void this.wake(row.id, ruleId),
     });
     this.sleepers.set(row.id, listener);
     await this.db.update(rules).set({ sleeping: true }).where(eq(rules.id, ruleId));
@@ -381,13 +382,13 @@ export class RuleService {
     if (clear) await this.db.update(rules).set({ sleeping: false }).where(and(eq(rules.serverId, serverId), eq(rules.sleeping, true)));
   }
 
-  private async wake(serverId: string, ruleId: string, remote: string) {
+  private async wake(serverId: string, ruleId: string) {
     if (!this.sleepers.has(serverId)) return;
     const gap = Date.now() - (this.lastWake.get(serverId) ?? 0);
     if (gap < WAKE_GAP_MS) return;
     this.lastWake.set(serverId, Date.now());
     await this.disarm(serverId);
-    await this.activity.event(serverId, "server.wake", `Waking up: a player tried to join from ${remote}`, { actor: RULES_ACTOR });
+    await this.activity.event(serverId, "server.wake", "Waking up: a player tried to join", { actor: RULES_ACTOR });
     try {
       await this.servers.start(serverId, RULES_ACTOR);
     } catch (err) {

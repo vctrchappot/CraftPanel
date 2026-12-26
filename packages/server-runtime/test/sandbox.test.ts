@@ -30,7 +30,8 @@ describe("ServerSandbox", () => {
   });
 
   it.each(["../secret.txt", "..\\..\\secret.txt", "world/../../x", "C:\\Windows\\win.ini", "\\\\server\\share\\x", "a\0b"])("rejects traversal: %s", async (p) => {
-    await expect(sb.resolve(p)).rejects.toThrow();
+    await expect(sb.readText(p)).rejects.toThrow(/Path|path/);
+    await expect(sb.writeText(p, "x")).rejects.toThrow(/Path|path/);
   });
 
   it("refuses to follow symlinks/junctions out of the root", async () => {
@@ -53,8 +54,9 @@ describe("ServerSandbox", () => {
 
 describe("leading slashes", () => {
   it("are interpreted relative to the server root, never the host root", async () => {
-    const p = await sb.resolve("/etc/passwd");
-    expect(p.startsWith(await fs.realpath(root))).toBe(true);
+    await sb.writeText("/etc/passwd", "mine");
+    expect(await fs.readFile(path.join(root, "etc", "passwd"), "utf8")).toBe("mine");
+    expect((await sb.list("/etc/")).map((e) => e.path)).toEqual(["etc/passwd"]);
   });
 });
 

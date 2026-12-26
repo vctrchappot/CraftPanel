@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { router } from "./router";
-import { addMapping, createSshKey, deleteMapping, externalAddress, findGateway, getMapping, ngrokSshArgs, parsePlayitMessage, parseTailscaleStatus, parseTcpAddress, pinggySshArgs, pingMinecraft, splitAddress, PlayitApi, playitAsset, sshReason, vpsSetupScript, vpsSshArgs } from "../src";
+import { addMapping, createSshKey, deleteMapping, externalAddress, findGateway, parseGateway, getMapping, ngrokSshArgs, parsePlayitMessage, parseTailscaleStatus, parseTcpAddress, pinggySshArgs, pingMinecraft, splitAddress, PlayitApi, playitAsset, sshReason, vpsSetupScript, vpsSshArgs } from "../src";
 
 describe("ssh tunnels", () => {
   const known = "C:\\Program Data\\100%\\known_hosts";
@@ -101,6 +101,11 @@ describe("tailscale", () => {
 });
 
 describe("UPnP", () => {
+  it("reads a hostile description quickly", () => {
+    const started = performance.now();
+    for (const xml of ["<service>".repeat(7000), "<serviceType " + " ".repeat(64_000), `<service><serviceType>${" ".repeat(64_000)}`, "<a:".repeat(20_000)]) expect(parseGateway(xml, "http://192.168.1.1/")).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
   const mapping = { protocol: "TCP" as const, externalPort: 25565, internalPort: 25565, internalClient: "127.0.0.1", description: "CraftPanel <Test>" };
   it("finds the router, adds, reads and removes a port", async () => {
     const r = await router();

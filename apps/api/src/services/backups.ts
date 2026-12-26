@@ -8,7 +8,7 @@ import { freeDiskSpace } from "@craftpanel/server-runtime";
 import type { Hub } from "../hub";
 import type { AppConfig } from "../config";
 import type { ActivityService, Actor } from "./activity";
-import type { ServerRow, ServerService } from "./servers";
+import { SAVE_OFF, type ServerRow, type ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { JobService } from "./jobs";
 
@@ -125,14 +125,14 @@ export class BackupService {
 
         if (live) {
           emit("running", 0, "Flushing world data to disk");
-          await this.servers.agent.query(serverId, "save-off", /Automatic saving is now disabled|Saving is already turned off/i, { timeoutMs: 10000 });
+          await this.servers.agent.query(serverId, "save-off", SAVE_OFF, { timeoutMs: 10000 });
           const saved = await this.servers.agent.query(serverId, "save-all flush", /^Saved the (game|world)/i, { timeoutMs: 120000, swallow: /^Saving the game|^Saving\.\.\.|^ThreadedAnvilChunkStorage/i });
           if (!saved) throw new Error("The server did not confirm the world save in time");
         }
         // Saving is off now, so nothing writes new private files while the archive runs.
         await this.servers.shareFiles(server);
         const result = await createZip({
-          sourceDir: server.directory,
+          sourceDir: this.servers.sandbox(server),
           destination: dest,
           exclude: (rel) => isExcluded(rel),
           onProgress: (p) => emit("running", p.totalBytes ? Math.round((p.bytesProcessed / p.totalBytes) * 100) : null, p.currentFile ? `Archiving ${p.currentFile}` : "Archiving"),
@@ -199,13 +199,11 @@ export class BackupService {
       try {
         await extractZip({ file, destination: staging, onProgress: (p) => emit("restoring", p.totalBytes ? Math.round((p.bytesProcessed / p.totalBytes) * 100) : null, "Extracting") });
         emit("restoring", null, "Replacing server files");
-        for (const name of await fsp.readdir(server.directory)) {
-          if (isExcluded(name)) continue;
-          await fsp.rm(path.join(server.directory, name), { recursive: true, force: true });
-        }
+        const files = this.servers.sandbox(server);
+        await files.clear(isExcluded);
         for (const name of await fsp.readdir(staging)) {
           if (isExcluded(name)) continue;
-          await fsp.rename(path.join(staging, name), path.join(server.directory, name));
+          await files.adopt(path.join(staging, name), name);
         }
       } finally {
         await fsp.rm(staging, { recursive: true, force: true });

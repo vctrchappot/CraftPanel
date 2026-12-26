@@ -15,18 +15,18 @@ export class PropertiesDocument {
     // Join continuation lines (odd number of trailing backslashes).
     const physical = text.replace(/^﻿/, "").split(/\r?\n/);
     const logical: string[] = [];
-    let buffer: string | null = null;
+    let parts: string[] = [];
     for (const line of physical) {
-      const current: string = buffer === null ? line : buffer + line.replace(/^\s+/, "");
-      const trailing = /(\\+)$/.exec(current);
-      if (trailing && trailing[1].length % 2 === 1) {
-        buffer = current.slice(0, -1);
-        continue;
-      }
-      buffer = null;
-      logical.push(current);
+      const current = parts.length ? line.trimStart() : line;
+      let backslashes = 0;
+      while (current[current.length - 1 - backslashes] === "\\") backslashes++;
+      const continues = backslashes % 2 === 1;
+      parts.push(continues ? current.slice(0, -1) : current);
+      if (continues) continue;
+      logical.push(parts.join(""));
+      parts = [];
     }
-    if (buffer !== null) logical.push(buffer);
+    if (parts.length) logical.push(parts.join(""));
     if (logical.length > 0 && logical[logical.length - 1] === "") logical.pop();
 
     for (const line of logical) {

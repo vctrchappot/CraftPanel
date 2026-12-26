@@ -135,7 +135,7 @@ describe("internet tunnels", () => {
     expect((await call(admin, "PUT", `/api/servers/${id}/tunnels/playit`, { enabled: true })).statusCode).toBe(409);
     expect((await call(admin, "POST", "/api/tunnels/playit/link")).statusCode).toBe(403);
     const operator = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "operator", password: "operator-password-1" } });
-    expect((await call({ cookie: String(operator.headers["set-cookie"]).split(";")[0]! }, "GET", `/api/servers/${id}/tunnels`)).statusCode).toBe(403);
+    expect((await call({ cookie: String(operator.headers["set-cookie"]).split(";")[0]!, "x-csrf-token": operator.json().csrfToken }, "GET", `/api/servers/${id}/tunnels`)).statusCode).toBe(403);
 
     expect((await call(owner, "POST", "/api/tunnels/playit/link")).statusCode).toBe(204);
     const claim = (await view(id)).playit.account.claim!;

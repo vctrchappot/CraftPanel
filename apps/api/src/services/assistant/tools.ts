@@ -5,6 +5,7 @@ import {
   canAccess,
   canSeeServer,
   commandSchema,
+  isSecretKey,
   playerNameSchema,
   scheduleSchema,
   type AssistantEmbed,
@@ -12,6 +13,8 @@ import {
   type AssistantToolGroup,
   type Permission,
 } from "@craftpanel/shared";
+import { consoleFor } from "../../hub";
+import { guardManaged, isManagedFile } from "../managed-files";
 import type { SessionUser } from "../../auth/sessions";
 import type { AppContext } from "../../context";
 import type { Actor } from "../activity";
@@ -55,11 +58,6 @@ const serverField = z
   .optional()
   .describe("Server name or id. Leave out to use the server the user has open.");
 
-/** Files the panel manages itself; never readable or writable through the assistant. */
-const PROTECTED_FILE = /^\.craftpanel$/;
-/** server.properties keys holding secrets. */
-const SECRET_PROPERTY = /(password|secret|token)/i;
-
 /** Finds the server the model means among the ones this user can see. */
 async function resolveServer(env: ToolEnv, ref: string | undefined): Promise<ServerRow> {
   const rows = (await env.ctx.servers.rows()).filter((r) => canSeeServer(env.user, r.id));
@@ -78,6 +76,9 @@ function need(env: ToolEnv, permission: Permission, row: ServerRow) {
   if (!canAccess(env.user, permission, row.id))
     throw new AppError(403, "forbidden", `${env.user.username} does not have the "${permission}" permission on ${row.name}`);
 }
+
+/** The last console lines as this user may see them. */
+const consoleLines = (env: ToolEnv, row: ServerRow, limit: number) => consoleFor(env.user, row.id, env.ctx.servers.agent.history(row.id, limit));
 
 const TOOLS: ToolDef[] = [
   tool({
@@ -145,7 +146,7 @@ const TOOLS: ToolDef[] = [
           }
           if (input.card === "players") return { note, online: agent.info(row.id).players.map((p) => ({ name: p.name, since: new Date(p.joinedAt).toISOString() })) };
           if (input.card === "console") {
-            let lines = agent.history(row.id, 2000);
+            let lines = consoleLines(env, row, 2000);
             if (filter) lines = lines.filter((l) => l.text.toLowerCase().includes(filter.toLowerCase()));
             return { note, lines: lines.slice(-25).map((l) => l.text) };
           }
@@ -190,7 +191,7 @@ const TOOLS: ToolDef[] = [
         title: `Read the console of ${row.name}`,
         risk: "read",
         run: async () => {
-          let lines = env.ctx.servers.agent.history(row.id, 2000);
+          let lines = consoleLines(env, row, 2000);
           if (input.contains) lines = lines.filter((l) => l.text.toLowerCase().includes(input.contains!.toLowerCase()));
           return lines.slice(-(input.lines ?? 60)).map((l) => `${new Date(l.ts).toISOString().slice(11, 19)} ${l.text}`);
         },
@@ -214,7 +215,7 @@ const TOOLS: ToolDef[] = [
           await env.ctx.servers.sendCommand(row.id, command);
           await env.ctx.activity.audit(env.actor, "console.command", row.id, { command });
           await new Promise((r) => setTimeout(r, 1500));
-          const out = env.ctx.servers.agent.history(row.id, 200).filter((l) => l.seq > before && l.stream !== "command");
+          const out = consoleLines(env, row, 200).filter((l) => l.seq > before && l.stream !== "command");
           return { sent: command, output: out.slice(0, 40).map((l) => l.text) };
         },
       };
@@ -274,7 +275,7 @@ const TOOLS: ToolDef[] = [
           // A running server takes the change as a console command; its answer tells whether it worked.
           const before = env.ctx.servers.agent.history(row.id, 1).at(-1)?.seq ?? -1;
           await env.ctx.game.playerAction(row, input.action, input.player, input.reason, env.actor);
-          const output = env.ctx.servers.agent.history(row.id, 50).filter((l) => l.seq > before && l.stream !== "command").map((l) => l.text);
+          const output = consoleLines(env, row, 50).filter((l) => l.seq > before && l.stream !== "command").map((l) => l.text);
           return output.length ? { ok: true, console: output.slice(0, 10) } : { ok: true };
         },
       };
@@ -426,7 +427,7 @@ const TOOLS: ToolDef[] = [
         risk: "read",
         run: async () => {
           const { values } = await env.ctx.game.readProperties(row);
-          return Object.fromEntries(Object.entries(values).filter(([k]) => !SECRET_PROPERTY.test(k)));
+          return Object.fromEntries(Object.entries(values).filter(([k]) => !isSecretKey(k)));
         },
       };
     },
@@ -444,7 +445,7 @@ const TOOLS: ToolDef[] = [
       need(env, "server.configure", row);
       const keys = Object.keys(input.values);
       if (!keys.length) throw new AppError(400, "validation_error", "No values to change");
-      if (keys.some((k) => SECRET_PROPERTY.test(k))) throw new AppError(403, "forbidden", "Secrets in server.properties can only be changed in the dashboard");
+      if (keys.some((k) => isSecretKey(k))) throw new AppError(403, "forbidden", "Secrets in server.properties can only be changed in the dashboard");
       return {
         title: `Change ${keys.map((k) => `${k}=${input.values[k]}`).join(", ")} on ${row.name}`,
         risk: "change",
@@ -468,7 +469,7 @@ const TOOLS: ToolDef[] = [
         risk: "read",
         run: async () =>
           (await env.ctx.servers.sandbox(row).list(input.path))
-            .filter((e) => !PROTECTED_FILE.test(e.name))
+            .filter((e) => !isManagedFile(e.path))
             .slice(0, 200)
             .map((e) => ({ name: e.name, type: e.type, size: e.size })),
       };
@@ -482,7 +483,7 @@ const TOOLS: ToolDef[] = [
     async prepare(input, env) {
       const row = await resolveServer(env, input.server);
       need(env, "files.read", row);
-      guardFile(input.path);
+      guardManaged(input.path);
       return {
         title: `Read ${input.path} on ${row.name}`,
         risk: "read",
@@ -501,7 +502,7 @@ const TOOLS: ToolDef[] = [
     async prepare(input, env) {
       const row = await resolveServer(env, input.server);
       need(env, "files.write", row);
-      guardFile(input.path);
+      guardManaged(input.path);
       return {
         title: `Write ${input.path} on ${row.name} (${input.content.length} characters)`,
         risk: "risky",
@@ -515,10 +516,6 @@ const TOOLS: ToolDef[] = [
   }),
 ];
 
-function guardFile(rel: string) {
-  const top = rel.replace(/\\/g, "/").replace(/^\/+/, "").split("/")[0];
-  if (PROTECTED_FILE.test(top)) throw new AppError(403, "forbidden", "This file is managed by CraftPanel");
-}
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 

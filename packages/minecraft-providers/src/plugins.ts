@@ -1,8 +1,6 @@
-import fsp from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
 import type { AddonKind, PluginInfo } from "@craftpanel/shared";
-import { readZipEntry } from "@craftpanel/backup";
+import { childOf, readZipEntry, safePath, type FileRef, type SafePath } from "@craftpanel/backup";
 import { download, fetchJson, USER_AGENT } from "./download";
 
 const MODRINTH = "https://api.modrinth.com/v2";
@@ -13,16 +11,16 @@ export function parsePluginYaml(text: string): Record<string, unknown> {
   const lines = text.replace(/\r/g, "").split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const m = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    const m = /^([A-Za-z0-9_-]+):(.*)$/.exec(line);
     if (!m) continue;
     const [, key, rest] = m;
-    const v = rest.replace(/\s+#.*$/, "").trim();
+    const v = withoutComment(rest);
     if (v === "" || v === "|" || v === ">") {
       // Block list ("- a") or nested map; collect list items only.
       const items: string[] = [];
       while (i + 1 < lines.length && /^\s+/.test(lines[i + 1])) {
-        const li = /^\s+-\s*(.+)$/.exec(lines[++i]);
-        if (li) items.push(unquote(li[1]));
+        const li = lines[++i].trim();
+        if (li.startsWith("-") && li.length > 1) items.push(unquote(li.slice(1).trim()));
       }
       out[key] = items.length ? items : v === "" ? null : "";
     } else if (v.startsWith("[")) {
@@ -36,6 +34,12 @@ export function parsePluginYaml(text: string): Record<string, unknown> {
   return out;
 }
 
+/** Drops a trailing ` # comment`. No regex: add-ons bring these texts, and long runs of spaces make `\s+#` quadratic. */
+function withoutComment(value: string): string {
+  for (let at = value.indexOf("#"); at > 0; at = value.indexOf("#", at + 1)) if (value[at - 1] === " " || value[at - 1] === "\t") return value.slice(0, at).trim();
+  return value.trim();
+}
+
 function unquote(s: string): string {
   return s.replace(/^(['"])(.*)\1$/, "$2");
 }
@@ -44,10 +48,18 @@ const asList = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 
 export type AddonMeta = Omit<PluginInfo, "missingDependencies" | "duplicateOf" | "projectId" | "source"> & { provides: string[] };
 
-export async function inspectPluginJar(file: string): Promise<AddonMeta> {
-  const st = await fsp.stat(file);
-  const buf = await fsp.readFile(file);
-  const sha1 = crypto.createHash("sha1").update(buf).digest("hex");
+/** Larger jars are listed without being read: a plugin may write any amount of data under a jar's name. */
+const MAX_JAR_BYTES = 512 * 1024 * 1024;
+
+async function jarFile(file: FileRef): Promise<{ sha1: string; size: number; base: string }> {
+  const at = safePath(file);
+  const { size } = await at.dir.stat(at.rel);
+  if (size > MAX_JAR_BYTES) throw new Error(`${at.rel} is too large for an add-on`);
+  return { sha1: await at.dir.hashFile(at.rel, "sha1"), size, base: at.rel.slice(at.rel.lastIndexOf("/") + 1) };
+}
+
+export async function inspectPluginJar(file: FileRef): Promise<AddonMeta> {
+  const { sha1, size, base } = await jarFile(file);
   let meta: Record<string, unknown> = {};
   try {
     const yml = (await readZipEntry(file, "paper-plugin.yml")) ?? (await readZipEntry(file, "plugin.yml"));
@@ -55,7 +67,6 @@ export async function inspectPluginJar(file: string): Promise<AddonMeta> {
   } catch {
     /* not a valid jar */
   }
-  const base = path.basename(file);
   return {
     file: base,
     enabled: base.endsWith(".jar"),
@@ -68,7 +79,7 @@ export async function inspectPluginJar(file: string): Promise<AddonMeta> {
     softDepend: asList(meta.softdepend),
     main: (meta.main as string) ?? null,
     provides: asList(meta.provides),
-    size: st.size,
+    size,
     sha1,
   };
 }
@@ -80,10 +91,8 @@ const authorName = (a: unknown) => (typeof a === "string" ? a : a && typeof a ==
 const keysOf = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.keys(v) : []);
 
 /** Read a Fabric mod's fabric.mod.json. */
-export async function inspectModJar(file: string): Promise<AddonMeta> {
-  const st = await fsp.stat(file);
-  const buf = await fsp.readFile(file);
-  const sha1 = crypto.createHash("sha1").update(buf).digest("hex");
+export async function inspectModJar(file: FileRef): Promise<AddonMeta> {
+  const { sha1, size, base } = await jarFile(file);
   let meta: Record<string, unknown> = {};
   try {
     const json = await readZipEntry(file, "fabric.mod.json");
@@ -93,7 +102,6 @@ export async function inspectModJar(file: string): Promise<AddonMeta> {
     /* not a Fabric mod */
   }
   const id = typeof meta.id === "string" ? meta.id : null;
-  const base = path.basename(file);
   return {
     file: base,
     enabled: base.endsWith(".jar"),
@@ -106,7 +114,7 @@ export async function inspectModJar(file: string): Promise<AddonMeta> {
     softDepend: [...keysOf(meta.recommends), ...keysOf(meta.suggests)],
     main: id,
     provides: [...(id ? [id] : []), ...asList(meta.provides)],
-    size: st.size,
+    size,
     sha1,
   };
 }
@@ -139,9 +147,9 @@ export function parseModsToml(text: string): { mods: Record<string, string>[]; d
       current = null;
       continue;
     }
-    const kv = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
+    const kv = /^([A-Za-z0-9_-]+)\s*=(.*)$/.exec(line);
     if (!kv || !current) continue;
-    let value = kv[2];
+    let value = kv[2].trim();
     if (value.startsWith("'''") || value.startsWith('"""')) {
       // Multi-line string: collect until the closing quotes.
       const q = value.slice(0, 3);
@@ -150,7 +158,7 @@ export function parseModsToml(text: string): { mods: Record<string, string>[]; d
       value = body.slice(0, body.indexOf(q));
     } else {
       const quoted = /^"((?:[^"\\]|\\.)*)"|^'([^']*)'/.exec(value);
-      value = quoted ? (quoted[1] ?? quoted[2] ?? "") : value.replace(/\s+#.*$/, "").trim();
+      value = quoted ? (quoted[1] ?? quoted[2] ?? "") : withoutComment(value);
     }
     current[kv[1]] = value.trim();
   }
@@ -158,10 +166,8 @@ export function parseModsToml(text: string): { mods: Record<string, string>[]; d
 }
 
 /** Read a NeoForge mod's META-INF/neoforge.mods.toml. */
-export async function inspectNeoForgeModJar(file: string): Promise<AddonMeta> {
-  const st = await fsp.stat(file);
-  const buf = await fsp.readFile(file);
-  const sha1 = crypto.createHash("sha1").update(buf).digest("hex");
+export async function inspectNeoForgeModJar(file: FileRef): Promise<AddonMeta> {
+  const { sha1, size, base } = await jarFile(file);
   let toml: ReturnType<typeof parseModsToml> = { mods: [], dependencies: [] };
   try {
     const text = await readZipEntry(file, "META-INF/neoforge.mods.toml");
@@ -171,7 +177,6 @@ export async function inspectNeoForgeModJar(file: string): Promise<AddonMeta> {
   }
   const main = toml.mods[0] ?? {};
   const ids = toml.mods.map((m) => m.modId).filter(Boolean);
-  const base = path.basename(file);
   const deps = toml.dependencies.filter((d) => d.modId && !NEOFORGE_BUILTINS.has(d.modId) && !ids.includes(d.modId));
   const required = (d: Record<string, string>) => (d.type ? d.type.toLowerCase() === "required" : d.mandatory === "true");
   return {
@@ -187,7 +192,7 @@ export async function inspectNeoForgeModJar(file: string): Promise<AddonMeta> {
     softDepend: [...new Set(deps.filter((d) => !required(d)).map((d) => d.modId))],
     main: main.modId ?? null,
     provides: ids,
-    size: st.size,
+    size,
     sha1,
   };
 }
@@ -196,10 +201,8 @@ export async function inspectNeoForgeModJar(file: string): Promise<AddonMeta> {
 export type ModLoader = "fabric" | "neoforge" | "velocity";
 
 /** Read a Velocity plugin's velocity-plugin.json (written by Velocity's annotation processor). */
-export async function inspectVelocityPluginJar(file: string): Promise<AddonMeta> {
-  const st = await fsp.stat(file);
-  const buf = await fsp.readFile(file);
-  const sha1 = crypto.createHash("sha1").update(buf).digest("hex");
+export async function inspectVelocityPluginJar(file: FileRef): Promise<AddonMeta> {
+  const { sha1, size, base } = await jarFile(file);
   let meta: Record<string, unknown> = {};
   try {
     const json = await readZipEntry(file, "velocity-plugin.json");
@@ -210,7 +213,6 @@ export async function inspectVelocityPluginJar(file: string): Promise<AddonMeta>
   const id = typeof meta.id === "string" ? meta.id : null;
   const deps = (Array.isArray(meta.dependencies) ? meta.dependencies : []) as { id?: unknown; optional?: unknown }[];
   const ids = (list: typeof deps) => list.map((d) => d.id).filter((d): d is string => typeof d === "string");
-  const base = path.basename(file);
   return {
     file: base,
     enabled: base.endsWith(".jar"),
@@ -223,24 +225,31 @@ export async function inspectVelocityPluginJar(file: string): Promise<AddonMeta>
     softDepend: ids(deps.filter((d) => d.optional)),
     main: typeof meta.main === "string" ? meta.main : null,
     provides: id ? [id] : [],
-    size: st.size,
+    size,
     sha1,
   };
 }
 
-export function inspectAddonJar(file: string, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<AddonMeta> {
+export function inspectAddonJar(file: FileRef, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<AddonMeta> {
   const inspect = kind === "plugins" ? (loader === "velocity" ? inspectVelocityPluginJar : inspectPluginJar) : loader === "neoforge" ? inspectNeoForgeModJar : inspectModJar;
   return inspect(file);
 }
 
-export async function listAddonMetas(dir: string, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<AddonMeta[]> {
-  let files: string[] = [];
-  try {
-    files = (await fsp.readdir(dir)).filter((f) => f.endsWith(".jar") || f.endsWith(".jar.disabled"));
-  } catch {
-    return [];
-  }
-  return Promise.all(files.map((f) => inspectAddonJar(path.join(dir, f), kind, loader)));
+export async function listAddonMetas(dir: FileRef, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<AddonMeta[]> {
+  const at = safePath(dir);
+  const queue = (await at.dir.entries(at.rel).catch(() => [])).filter((e) => !e.dir && (e.name.endsWith(".jar") || e.name.endsWith(".jar.disabled")));
+  const out: AddonMeta[] = [];
+  const next = async () => {
+    for (let e = queue.shift(); e; e = queue.shift()) {
+      const file = e.name;
+      const meta = await inspectAddonJar(childOf(at, file), kind, loader).catch((err: NodeJS.ErrnoException): AddonMeta | null =>
+        // Gone meanwhile, or not readable: the list still shows what lies in the folder.
+        err.code === "ENOENT" ? null : { file, enabled: file.endsWith(".jar"), name: null, version: null, description: null, authors: [], apiVersion: null, depend: [], softDepend: [], main: null, provides: [], size: e.size, sha1: "" });
+      if (meta) out.push(meta);
+    }
+  };
+  await Promise.all([next(), next(), next(), next()]);
+  return out.sort((a, b) => a.file.localeCompare(b.file));
 }
 
 export function baseAddonFile(file: string): string {
@@ -297,7 +306,7 @@ export interface InstallAddonOptions {
  * List plugins or mods (enabled *.jar and disabled *.jar.disabled) and resolve
  * dependencies. Plugins depend on plugin names, mods on mod ids.
  */
-export async function listPlugins(dir: string, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<PluginInfo[]> {
+export async function listPlugins(dir: FileRef, kind: AddonKind = "plugins", loader: ModLoader = "fabric"): Promise<PluginInfo[]> {
   const infos = await listAddonMetas(dir, kind, loader);
   const available = new Set(
     infos
@@ -396,7 +405,7 @@ export async function compatibleModrinthVersions(projectId: string, mcVersion: s
 
 export async function installModrinthVersion(
   versionId: string,
-  pluginsDir: string,
+  plugins: FileRef,
   opts: InstallAddonOptions = {},
 ): Promise<{ file: string; projectId: string; version: string; requiredDependencies: string[] }> {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(versionId)) throw new Error("Invalid version id");
@@ -406,22 +415,23 @@ export async function installModrinthVersion(
   const file = v.files.find((f) => f.primary) ?? v.files[0];
   if (!file) throw new Error("This version has no downloadable file");
   if (!/^[A-Za-z0-9 ._+()-]+\.jar$/.test(file.filename)) throw new Error("Unexpected plugin file name");
-  await fsp.mkdir(pluginsDir, { recursive: true });
+  const pluginsDir = safePath(plugins);
+  await pluginsDir.dir.mkdir(pluginsDir.rel);
 
   const existing = await listAddonMetas(pluginsDir, kind, loader);
   const preDup = findDuplicateAddon({ file: file.filename, name: null, main: null, sha1: file.hashes.sha1 }, existing, kind, loader, opts.replaceFile);
   if (preDup) throw new DuplicateAddonError(preDup.name ?? file.filename, preDup.file);
 
-  const stage = path.join(pluginsDir, `.${file.filename}.${crypto.randomUUID()}.staging`);
+  const stage = childOf(pluginsDir, `.${file.filename}.${crypto.randomUUID()}.staging`);
   try {
     await download({ url: file.url, destination: stage, checksum: { algorithm: "sha512", value: file.hashes.sha512 }, maxBytes: 200 * 1024 * 1024 });
     const candidate = { ...(await inspectAddonJar(stage, kind, loader)), file: file.filename };
     const current = await listAddonMetas(pluginsDir, kind, loader);
     const dup = findDuplicateAddon(candidate, current, kind, loader, opts.replaceFile);
     if (dup) throw new DuplicateAddonError(dup.name ?? candidate.name ?? file.filename, dup.file);
-    await fsp.rename(stage, path.join(pluginsDir, file.filename));
+    await pluginsDir.dir.move(stage.rel, childOf(pluginsDir, file.filename).rel, { replace: true });
   } finally {
-    await fsp.rm(stage, { force: true });
+    await pluginsDir.dir.rm(stage.rel, { force: true });
   }
   return {
     file: file.filename,

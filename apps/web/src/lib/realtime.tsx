@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ConsoleLine, InstallProgress, JobInfo, OnlinePlayer, ServerDetail, ServerMetrics, ServerSummary, WsClientMessage, WsServerMessage } from "@craftpanel/shared";
-import { wsUrl } from "./api";
+import { sessionToken, wsUrl } from "./api";
 
 type Listener = (msg: WsServerMessage) => void;
 export type ConnectionState = "connecting" | "open" | "closed";
@@ -30,7 +30,7 @@ class RealtimeClient {
     this.closedByUser = false;
     if (this.ws && this.ws.readyState <= 1) return;
     this.setState("connecting");
-    const ws = new WebSocket(wsUrl());
+    const ws = new WebSocket(wsUrl(), ["craftpanel", sessionToken() ?? "none"]);
     this.ws = ws;
     ws.onopen = () => {
       // disconnect() was called while connecting (e.g. React StrictMode's double mount); a later connect() clears the flag again.

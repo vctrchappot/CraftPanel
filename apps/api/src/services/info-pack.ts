@@ -2,7 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readZipEntry } from "@craftpanel/backup";
+import { PathError, readZipEntry, SafeDir, type FileRef } from "@craftpanel/backup";
 import { PropertiesDocument } from "@craftpanel/config";
 import { CRAFTPANEL_AUTHOR, CRAFTPANEL_REPO_URL, CRAFTPANEL_VERSION, ROTATION_INFO_OFF_FILE, softwareLabel } from "@craftpanel/shared";
 
@@ -128,9 +128,12 @@ function packFiles(details: InfoPackDetails): Record<string, string> {
   return files;
 }
 
-async function levelName(serverDir: string): Promise<string> {
+/** Files of CraftPanel's own are a few KB; whatever is bigger was not written by it. */
+const SMALL = 5 * 1024 * 1024;
+
+async function levelName(files: SafeDir): Promise<string> {
   try {
-    const doc = PropertiesDocument.parse(await fsp.readFile(path.join(serverDir, "server.properties"), "utf8"));
+    const doc = PropertiesDocument.parse((await files.readFile("server.properties", SMALL)).toString("utf8"));
     return doc.get("level-name") || "world";
   } catch {
     return "world";
@@ -138,33 +141,32 @@ async function levelName(serverDir: string): Promise<string> {
 }
 
 /** Install, update or remove the info datapack in the server's active world. Returns true if anything changed. */
-export async function syncInfoPack(serverDir: string, enabled: boolean, details: InfoPackDetails): Promise<boolean> {
-  const level = await levelName(serverDir);
-  // level-name may point anywhere; only touch a world directory inside the server directory.
-  const worldDir = path.resolve(serverDir, level);
-  if (path.relative(serverDir, worldDir).startsWith("..") || path.isAbsolute(path.relative(serverDir, worldDir))) return false;
-  const packDir = path.join(worldDir, "datapacks", INFO_PACK_DIR);
-
-  if (!enabled) {
-    try {
-      await fsp.access(path.join(packDir, MARKER));
-    } catch {
-      return false; // not ours or not installed
+export async function syncInfoPack(server: string | SafeDir, enabled: boolean, details: InfoPackDetails): Promise<boolean> {
+  const files = typeof server === "string" ? new SafeDir(server) : server;
+  const packDir = `${await levelName(files)}/datapacks/${INFO_PACK_DIR}`;
+  try {
+    if (!enabled) {
+      if (!(await files.exists(`${packDir}/${MARKER}`))) return false; // not ours or not installed
+      await files.rm(packDir, { force: true });
+      return true;
     }
-    await fsp.rm(packDir, { recursive: true, force: true });
-    return true;
+    let changed = false;
+    for (const [rel, body] of Object.entries(packFiles(details))) {
+      const file = `${packDir}/${rel}`;
+      const current = await files.readFile(file, SMALL).catch((err: NodeJS.ErrnoException) => {
+        if (err instanceof PathError) throw err;
+        return null;
+      });
+      if (current?.toString("utf8") === body) continue;
+      await files.writeFile(file, body);
+      changed = true;
+    }
+    return changed;
+  } catch (err) {
+    // level-name may point anywhere, also through a link; only a world inside the server's folder is touched.
+    if (err instanceof PathError) return false;
+    throw err;
   }
-
-  let changed = false;
-  for (const [rel, body] of Object.entries(packFiles(details))) {
-    const file = path.join(packDir, rel);
-    const current = await fsp.readFile(file, "utf8").catch(() => null);
-    if (current === body) continue;
-    await fsp.mkdir(path.dirname(file), { recursive: true });
-    await fsp.writeFile(file, body);
-    changed = true;
-  }
-  return changed;
 }
 
 // ---- Paper plugin: /craftpanel ---------------------------------------------------
@@ -182,7 +184,7 @@ function bundledPluginPath(): string | null {
 }
 
 /** True when a plugins/ file is CraftPanel's own info plugin (checked by its main class, not just the name). */
-export async function isInfoPlugin(file: string): Promise<boolean> {
+export async function isInfoPlugin(file: FileRef): Promise<boolean> {
   const yml = await readZipEntry(file, "plugin.yml").catch(() => null);
   return !!yml && yml.toString("utf8").includes(`main: ${INFO_PLUGIN_MAIN}`);
 }
@@ -192,28 +194,24 @@ export async function isInfoPlugin(file: string): Promise<boolean> {
  * info command is on or the server has rotating messages; with `infoCommand` off it stays only for the messages and
  * a marker file tells it to hide /craftpanel. A copy the user disabled in the Plugins tab (.jar.disabled) is left alone.
  */
-export async function syncInfoPlugin(serverDir: string, enabled: boolean, source = bundledPluginPath(), infoCommand = true): Promise<boolean> {
-  const pluginsDir = path.join(serverDir, "plugins");
-  const target = path.join(pluginsDir, INFO_PLUGIN_FILE);
-  const marker = path.join(serverDir, ...ROTATION_INFO_OFF_FILE.split("/"));
-  if (!enabled || infoCommand) await fsp.rm(marker, { force: true });
+export async function syncInfoPlugin(server: string | SafeDir, enabled: boolean, source = bundledPluginPath(), infoCommand = true): Promise<boolean> {
+  const files = typeof server === "string" ? new SafeDir(server) : server;
+  const target = `plugins/${INFO_PLUGIN_FILE}`;
+  const ref = { dir: files, rel: target };
+  if (!enabled || infoCommand) await files.rm(ROTATION_INFO_OFF_FILE, { force: true });
   if (!enabled) {
-    if (!(await exists(target)) || !(await isInfoPlugin(target))) return false;
-    await fsp.rm(target);
+    if (!(await files.exists(target)) || !(await isInfoPlugin(ref))) return false;
+    await files.rm(target);
     return true;
   }
-  if (!infoCommand) {
-    await fsp.mkdir(path.dirname(marker), { recursive: true });
-    await fsp.writeFile(marker, "CraftPanel keeps this plugin for the rotating server list messages only; /craftpanel is switched off.\n");
-  }
-  if (!source || (await exists(`${target}.disabled`))) return false;
+  if (!infoCommand) await files.writeFile(ROTATION_INFO_OFF_FILE, "CraftPanel keeps this plugin for the rotating server list messages only; /craftpanel is switched off.\n");
+  if (!source || (await files.exists(`${target}.disabled`))) return false;
   const wanted = await fsp.readFile(source);
-  const current = await fsp.readFile(target).catch(() => null);
-  if (current && Buffer.compare(current, wanted) === 0) return false;
-  if (current && !(await isInfoPlugin(target))) return false; // someone else's jar with the same name
-  await fsp.mkdir(pluginsDir, { recursive: true });
-  await fsp.writeFile(target, wanted);
+  if (await files.exists(target)) {
+    const current = await files.readFile(target, SMALL).catch(() => null);
+    if (current && Buffer.compare(current, wanted) === 0) return false;
+    if (!(await isInfoPlugin(ref))) return false; // someone else's jar with the same name
+  }
+  await files.writeFile(target, wanted);
   return true;
 }
-
-const exists = (p: string) => fsp.access(p).then(() => true, () => false);

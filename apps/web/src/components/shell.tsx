@@ -8,8 +8,7 @@ import { Command } from "cmdk";
 import { Activity, Archive, Boxes, ChevronsUpDown, ExternalLink, Globe, Sparkles, LayoutGrid, LogOut, Menu, Monitor, Moon, Plus, Search, Settings, Sun, Server as ServerIcon, KeyRound, X } from "lucide-react";
 import { Button, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Skeleton } from "@craftpanel/ui";
 import { CRAFTPANEL_SITE_URL, ROLE_LABELS } from "@craftpanel/shared";
-import { useAuth, useCan } from "@/lib/auth";
-import { api, setCsrfToken } from "@/lib/api";
+import { useSignOut, useAuth, useCan } from "@/lib/auth";
 import { RealtimeProvider, useConnectionState } from "@/lib/realtime";
 import { useServers, useServersActiveFirst } from "@/lib/queries";
 import { StatusDot } from "./status";
@@ -211,6 +210,7 @@ function AssistantSidebarButton() {
 function UserMenu() {
   const { state, refresh } = useAuth();
   const { theme, setTheme } = useTheme();
+  const signOut = useSignOut();
   const router = useRouter();
   const user = state!.user!;
   return (
@@ -259,9 +259,7 @@ function UserMenu() {
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={async () => {
-              await api.post("/api/auth/logout").catch(() => undefined);
-              setCsrfToken(null);
-              await refresh();
+              await signOut();
               router.replace("/login/");
             }}
           >

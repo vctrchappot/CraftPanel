@@ -1,7 +1,9 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { download, fetchJson, TtlCache, USER_AGENT, assertTrustedUrl, fetchWithRetry } from "./download";
+import type { SafeDir } from "@craftpanel/backup";
+import { download, fetchJson, TtlCache, USER_AGENT, fetchWithRetry } from "./download";
 
 const MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge";
 const VERSIONS = "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge";
@@ -82,11 +84,14 @@ export function argsFileForPlatform(file: string, platform: NodeJS.Platform = pr
 
 /**
  * Download the NeoForge installer (SHA-256 from NeoForge's Maven) and run it with
- * `--installServer` in the server directory. It fetches the game and libraries itself and
- * writes the launch argument files; CraftPanel starts the server with `@…/unix_args.txt`.
+ * `--installServer`. It fetches the game and libraries itself and writes the launch argument files; CraftPanel starts
+ * the server with `@…/unix_args.txt`.
+ *
+ * The installer runs as CraftPanel, so it works in a new, empty folder only CraftPanel can enter. Run in the server's
+ * folder, it would execute libraries and follow links that a plugin may have left there. The result is moved in afterwards.
  */
 export async function installNeoForge(opts: {
-  directory: string;
+  directory: SafeDir;
   version: string;
   javaPath: string;
   onProgress?: (stage: string, p: { received: number; total: number | null } | null) => void;
@@ -97,30 +102,40 @@ export async function installNeoForge(opts: {
   const name = `neoforge-${version}-installer.jar`;
   const url = `${MAVEN}/${version}/${name}`;
   const sha256 = await fetchChecksum(`${url}.sha256`, signal);
-  const installer = path.join(directory, name);
-  const stage = `Downloading NeoForge ${version} installer`;
-  onProgress?.(stage, null);
-  await download({ url, destination: installer, checksum: { algorithm: "sha256", value: sha256 }, onProgress: (p) => onProgress?.(stage, p), signal, maxBytes: 64 * 1024 * 1024 });
-  try {
-    onProgress?.(`Installing NeoForge ${version} (downloads Minecraft and libraries)`, null);
-    await runInstaller(javaPath, installer, directory, signal);
-  } finally {
-    await fsp.rm(installer, { force: true });
-    await fsp.rm(`${installer}.log`, { force: true });
-  }
   const argsFile = neoForgeArgsFile(version, "linux");
+  const work = `.craftpanel-install-${crypto.randomUUID()}`;
+  const dir = path.join(await fsp.realpath(directory.root), work);
+  await fsp.mkdir(dir, { mode: 0o700 });
   try {
-    await fsp.access(path.join(directory, argsFileForPlatform(argsFile)));
-  } catch {
-    throw new Error("The NeoForge installer finished without creating its launch files");
+    const installer = path.join(dir, name);
+    const stage = `Downloading NeoForge ${version} installer`;
+    onProgress?.(stage, null);
+    await download({ url, destination: installer, checksum: { algorithm: "sha256", value: sha256 }, onProgress: (p) => onProgress?.(stage, p), signal, maxBytes: 64 * 1024 * 1024 });
+    onProgress?.(`Installing NeoForge ${version} (downloads Minecraft and libraries)`, null);
+    await runInstaller(javaPath, installer, dir, signal);
+    if (!(await directory.exists(`${work}/${argsFileForPlatform(argsFile)}`))) throw new Error("The NeoForge installer finished without creating its launch files");
+    await adoptInstall(directory, work, name);
+  } finally {
+    await directory.rm(work, { force: true });
   }
-  // The installer's start scripts would ignore CraftPanel's memory and Java settings.
-  for (const f of ["run.sh", "run.bat"]) await fsp.rm(path.join(directory, f), { force: true });
   return argsFile;
 }
 
+/** Moves what the installer made into the server's folder. Exported for tests. */
+export async function adoptInstall(directory: SafeDir, work: string, installer: string): Promise<void> {
+  // The installer's start scripts would ignore CraftPanel's memory and Java settings.
+  const skip = new Set([installer, `${installer}.log`, "run.sh", "run.bat"]);
+  for (const e of await directory.entries(work)) {
+    if (skip.has(e.name)) continue;
+    // The administrator's own JVM options survive an update.
+    if (e.name === "user_jvm_args.txt" && (await directory.exists(e.name))) continue;
+    await directory.rm(e.name, { force: true });
+    await directory.move(`${work}/${e.name}`, e.name);
+  }
+  for (const f of ["run.sh", "run.bat"]) await directory.rm(f, { force: true });
+}
+
 async function fetchChecksum(url: string, signal?: AbortSignal): Promise<string> {
-  assertTrustedUrl(url);
   const res = await fetchWithRetry(url, { headers: { "User-Agent": USER_AGENT }, signal: signal ?? AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`NeoForge checksum not available (HTTP ${res.status})`);
   const hex = (await res.text()).trim().split(/\s+/)[0];

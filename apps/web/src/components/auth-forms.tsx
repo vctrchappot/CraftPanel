@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { Button, Callout, Field, Input } from "@craftpanel/ui";
 import { api, ApiError, errorMessage, setCsrfToken } from "@/lib/api";
-import { useAuth } from "@/lib/auth";
+import { useAuth, useSignOut } from "@/lib/auth";
 import { Logo } from "./logo";
 import { TwoFactorEnrollment } from "./account-security";
 import { SetupRestore } from "./setup-restore";
@@ -150,6 +150,7 @@ function SecondFactor({ challenge, onBack, onSignedIn }: { challenge: string; on
 /** Shown instead of the dashboard when the user's role requires two-factor sign-in and it isn't set up yet. */
 export function TwoFactorRequired() {
   const { refresh } = useAuth();
+  const signOut = useSignOut();
   const router = useRouter();
   return (
     <AuthLayout title="Set up two-factor sign-in" subtitle="Your role requires a second factor. This takes about a minute.">
@@ -160,8 +161,7 @@ export function TwoFactorRequired() {
         type="button"
         className="mx-auto block text-xs text-muted-foreground hover:text-foreground"
         onClick={async () => {
-          await api.post("/api/auth/logout").catch(() => undefined);
-          await refresh();
+          await signOut();
           router.replace("/login/");
         }}
       >

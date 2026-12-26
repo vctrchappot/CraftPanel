@@ -80,7 +80,7 @@ export function parseMspt(message: string): number | null {
 }
 
 export function parseListCount(message: string): { online: number; max: number; names: string[] } | null {
-  const m = /There are (\d+) (?:of a max of|out of maximum) (\d+) players online[.:]?\s*(.*)$/i.exec(message);
+  const m = /There are (\d+) (?:of a max of|out of maximum) (\d+) players online[.:]?(.*)$/i.exec(message);
   if (!m) return null;
   const names = m[3]
     .split(",")

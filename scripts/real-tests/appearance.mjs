@@ -69,7 +69,7 @@ await c.call("PUT", `/api/servers/${s.id}/properties`, { values: { motd } });
 const after = await summary();
 ok(typeof after.iconVersion === "number", `CraftPanel reports the icon (version ${after.iconVersion})`);
 ok(after.restartRequired === true, "the dashboard says a restart is needed");
-const back = await fetch(`${base}/api/servers/${s.id}/icon`, { headers: { cookie: c.session().cookie } });
+const back = await fetch(`${base}/api/servers/${s.id}/icon`, { headers: { cookie: c.session().cookie, "x-csrf-token": c.session().csrf } });
 ok(back.status === 200 && Buffer.from(await back.arrayBuffer()).equals(file), "the icon comes back byte for byte");
 
 await restart(s.id);

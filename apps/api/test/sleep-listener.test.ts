@@ -66,6 +66,11 @@ describe("sleeping server listener", () => {
     expect(firstJson(await talk(port, sent)).json.version).toMatchObject({ protocol: 767 });
     expect(firstJson(await talk(port, sent.subarray(0, 5), sent.subarray(5, 20), sent.subarray(20))).json.version).toMatchObject({ protocol: 767 });
   });
+  it("answers one status request per connection, however many are sent", async () => {
+    const port = await listen();
+    const answer = await talk(port, Buffer.concat([handshake(1), ...Array.from({ length: 5000 }, () => frame(0))]));
+    expect(answer.length).toBeLessThan(4096);
+  });
   it("answers the server list ping with the sleeping notice and the client's protocol", async () => {
     const port = await listen();
     const res = await talk(port, handshake(1, 800), frame(0));

@@ -57,12 +57,26 @@ export interface AppContext {
 declare module "fastify" {
   interface FastifyRequest {
     user: SessionUser | null;
+    /** A valid session cookie came without the session's token. */
+    cookieOnly: boolean;
+  }
+  interface FastifyContextConfig {
+    /** Pictures shown through <img>, which can't send the session's token. Only for harmless GET routes. */
+    cookieIsEnough?: boolean;
   }
 }
 
 export function requireUser(req: FastifyRequest): SessionUser {
-  if (!req.user) throw new AppError(401, "unauthenticated", "Please sign in");
+  if (!req.user) throw new AppError(401, "unauthenticated", "Please sign in", req.cookieOnly ? "Send the csrfToken from signing in as X-CSRF-Token with every request." : undefined);
   return req.user;
+}
+
+/** Like `requireUser`, for routes beyond the user's own account: a second factor that is required has to be set up first. */
+export function requireReadyUser(req: FastifyRequest): SessionUser {
+  const user = requireUser(req);
+  if (user.twoFactorSetupRequired)
+    throw new AppError(403, "two_factor_required", "Set up two-factor sign-in to continue", "Your role requires a second factor. Open the dashboard to set it up.");
+  return user;
 }
 
 /** Routes whose `:id` parameter is a server id; their permission checks use the user's role on that server. */
@@ -75,9 +89,7 @@ const SERVER_ROUTE = /^\/api\/servers\/:id(\/|$)/;
  * that address a server some other way (backups, schedules).
  */
 export function requirePermission(req: FastifyRequest, permission: Permission, serverId?: string | null): SessionUser {
-  const user = requireUser(req);
-  if (user.twoFactorSetupRequired)
-    throw new AppError(403, "two_factor_required", "Set up two-factor sign-in to continue", "Your role requires a second factor. Open the dashboard to set it up.");
+  const user = requireReadyUser(req);
   // null: an object that belongs to no server (a global schedule, a deleted server's backup); only users who see every server.
   if (serverId === null && !seesAllServers(user)) throw forbidden();
   const sid = serverId ?? (SERVER_ROUTE.test(req.routeOptions.url ?? "") ? (req.params as { id?: string }).id : undefined);

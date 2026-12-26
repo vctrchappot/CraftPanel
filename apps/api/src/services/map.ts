@@ -1,18 +1,15 @@
-import fsp from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
-import path from "node:path";
 import crypto from "node:crypto";
 import { badRequest, conflict, DEFAULT_MAP_SETTINGS, levelNameSchema, mapSettingsSchema, SOFTWARE_INFO, softwareLabel, type MapSettings, type MapSettingsInput, type MapStatus } from "@craftpanel/shared";
-import { directorySize } from "@craftpanel/server-runtime";
 import type { ActivityService, Actor } from "./activity";
 import type { GameService } from "./game";
 import type { ServerRow, ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import { coreConf, dimensionOf, mapConf, MAP_PORT_FIRST, MAP_PORT_LAST, pluginConf, renderThreads, webappConf, webserverConf, withManagedBlock, worldMapId } from "./map-config";
 
-/** Everything CraftPanel remembers about a server's map; lives in the server folder so backups carry it. */
+/** Everything CraftPanel remembers about a server's map (`servers.map_state`). */
 interface MapState {
   installedAt: number;
   eulaAcceptedAt: number;
@@ -25,11 +22,31 @@ interface MapState {
   pageReady: boolean;
 }
 
-const STATE_FILE = ".craftpanel-map.json";
+/** Where versions up to 1.3 kept the state, in the server's folder; read once to take it over. */
+const OLD_STATE_FILE = ".craftpanel-map.json";
+/** BlueMap's own configuration files are a few KB. */
+const MAX_CONF = 1024 * 1024;
+const DATA_DIR = "bluemap";
 const LIMIT_CHECK_MS = 30_000;
 const MAP_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-const exists = (p: string) => fsp.access(p).then(() => true, () => false);
+/** The remembered state, or null when there is none or it makes no sense. */
+function parseState(text: string | null): MapState | null {
+  if (!text) return null;
+  try {
+    const raw = JSON.parse(text) as Partial<MapState>;
+    const parsed = mapSettingsSchema.safeParse({ ...DEFAULT_MAP_SETTINGS, ...raw.settings });
+    if (!parsed.success || !Number.isInteger(raw.port) || raw.port! < MAP_PORT_FIRST || raw.port! > MAP_PORT_LAST) return null;
+    if (typeof raw.eulaAcceptedAt !== "number" || raw.eulaAcceptedAt <= 0) return null;
+    if (raw.passwordHash !== null && !(typeof raw.passwordHash === "string" && /^[0-9a-f]{32}:[0-9a-f]{64}$/.test(raw.passwordHash))) return null;
+    return {
+      installedAt: Number(raw.installedAt) || raw.eulaAcceptedAt, eulaAcceptedAt: raw.eulaAcceptedAt, port: raw.port!, settings: parsed.data, passwordHash: raw.passwordHash,
+      paused: raw.paused === true, diskLimitHit: raw.diskLimitHit === true, rerenderRequired: raw.rerenderRequired === true, pageReady: raw.pageReady === true,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export class MapService {
   private states = new Map<string, { at: number; state: MapState | null }>();
@@ -52,12 +69,16 @@ export class MapService {
     servers.hooks.beforeStart.push(async (row) => {
       if (this.supportReason(row)) return;
       const state = await this.state(row, true);
-      if (state && await this.jar(row)) await this.apply(row, state);
+      if (!state || !(await this.jar(row))) return;
+      // The game starts without the settings rather than not at all (e.g. when somebody linked BlueMap's folder elsewhere).
+      await this.apply(row, state).catch((err) => this.activity.event(row.id, "map.settings_failed", `Could not write the live map's settings: ${(err as Error).message}`, { level: "warn" }));
     });
   }
 
   /** Watches the size of every map's data and pauses rendering at the limit. */
   start() {
+    // Takes over what older versions kept in the servers' folders, before anything there can change it once more.
+    void this.servers.rows().then(async (rows) => { for (const row of rows) await this.state(row, true); }).catch(() => undefined);
     this.timer ??= setInterval(() => void this.enforceLimits().catch(() => undefined), LIMIT_CHECK_MS);
     this.timer.unref();
   }
@@ -81,23 +102,19 @@ export class MapService {
   }
 
   private configDir(row: ServerRow) {
-    return path.join(row.directory, SOFTWARE_INFO[row.software].addons === "mods" ? "config/bluemap" : "plugins/BlueMap");
+    return SOFTWARE_INFO[row.software].addons === "mods" ? "config/bluemap" : "plugins/BlueMap";
   }
   private addonDir(row: ServerRow) {
-    return path.join(row.directory, SOFTWARE_INFO[row.software].addons === "mods" ? "mods" : "plugins");
-  }
-  private dataDir(row: ServerRow) {
-    return path.join(row.directory, "bluemap");
+    return SOFTWARE_INFO[row.software].addons === "mods" ? "mods" : "plugins";
   }
 
   private async jar(row: ServerRow): Promise<string | null> {
-    const files = await fsp.readdir(this.addonDir(row)).catch(() => [] as string[]);
+    const files = await this.servers.sandbox(row).names(this.addonDir(row));
     return files.find((f) => /^bluemap.*\.jar$/i.test(f)) ?? null;
   }
 
   private async mapFiles(row: ServerRow): Promise<{ file: string; enabled: boolean }[]> {
-    const dir = path.join(this.configDir(row), "maps");
-    const files = await fsp.readdir(dir).catch(() => [] as string[]);
+    const files = await this.servers.sandbox(row).names(`${this.configDir(row)}/maps`);
     return files.flatMap<{ file: string; enabled: boolean }>((f) => (f.endsWith(".conf") ? [{ file: f, enabled: true }] : f.endsWith(".conf.disabled") ? [{ file: f, enabled: false }] : []));
   }
 
@@ -106,37 +123,31 @@ export class MapService {
   async state(row: ServerRow, fresh = false): Promise<MapState | null> {
     const hit = this.states.get(row.id);
     if (hit && !fresh && Date.now() - hit.at < 5000) return hit.state;
-    let state: MapState | null = null;
-    try {
-      const raw = JSON.parse(await fsp.readFile(path.join(row.directory, STATE_FILE), "utf8")) as Partial<MapState>;
-      const parsed = mapSettingsSchema.safeParse({ ...DEFAULT_MAP_SETTINGS, ...raw.settings });
-      if (parsed.success && Number.isInteger(raw.port) && raw.port! >= MAP_PORT_FIRST && raw.port! <= MAP_PORT_LAST &&
-          typeof raw.eulaAcceptedAt === "number" && raw.eulaAcceptedAt > 0 &&
-          (raw.passwordHash === null || typeof raw.passwordHash === "string")) {
-        state = { ...(raw as MapState), settings: parsed.data, paused: raw.paused === true, diskLimitHit: raw.diskLimitHit === true, rerenderRequired: raw.rerenderRequired === true, pageReady: raw.pageReady === true };
-      }
-    } catch {
-      /* not set up */
+    const stored = (await this.servers.row(row.id)).mapState;
+    let state = parseState(stored);
+    if (stored === null) {
+      state = parseState(await this.servers.sandbox(row).readTextIfExists(OLD_STATE_FILE).catch(() => null));
+      if (state) state.port = await this.freePort(row, state.port);
+      await this.servers.remember(row.id, { mapState: state ? JSON.stringify(state) : "" });
     }
     this.states.set(row.id, { at: Date.now(), state });
     return state;
   }
 
   private async save(row: ServerRow, state: MapState) {
-    const file = path.join(row.directory, STATE_FILE);
-    const temp = `${file}.${crypto.randomUUID()}.tmp`;
-    await fsp.writeFile(temp, JSON.stringify(state, null, 2), { mode: 0o600 });
-    await fsp.rename(temp, file);
+    await this.servers.remember(row.id, { mapState: JSON.stringify(state) });
     this.states.set(row.id, { at: Date.now(), state });
   }
 
-  private async freePort(row: ServerRow): Promise<number> {
+  /** A port for the map no other server uses; `keep` when it still has one of its own. */
+  private async freePort(row: ServerRow, keep?: number): Promise<number> {
     const taken = new Set<number>();
     for (const r of await this.servers.rows()) {
       taken.add(r.port);
-      const s = r.id === row.id ? null : await this.state(r);
+      const s = r.id === row.id ? null : parseState(r.mapState);
       if (s) taken.add(s.port);
     }
+    if (keep && !taken.has(keep)) return keep;
     for (let port = MAP_PORT_FIRST; port <= MAP_PORT_LAST; port++) {
       if (taken.has(port)) continue;
       const free = await new Promise<boolean>((resolve) => {
@@ -154,7 +165,7 @@ export class MapService {
   private async diskBytes(row: ServerRow): Promise<number> {
     const hit = this.sizes.get(row.id);
     if (hit && Date.now() - hit.at < 30_000) return hit.bytes;
-    const bytes = await directorySize(this.dataDir(row)).catch(() => 0);
+    const bytes = await this.servers.sandbox(row).size(DATA_DIR);
     this.sizes.set(row.id, { at: Date.now(), bytes });
     return bytes;
   }
@@ -287,7 +298,7 @@ export class MapService {
     this.installing = true;
     try {
       if (!(await this.jar(row))) {
-        const files = await fsp.readdir(this.addonDir(row)).catch(() => [] as string[]);
+        const files = await this.servers.sandbox(row).names(this.addonDir(row));
         const disabled = files.find((f) => /^bluemap.*\.jar\.disabled$/i.test(f));
         if (disabled) await this.game.togglePlugin(row, disabled, true, actor);
         else await this.game.installFromModrinth(row, "bluemap", undefined, actor);
@@ -318,7 +329,7 @@ export class MapService {
     const renderChanged = (Object.keys(settings) as (keyof MapSettings)[]).some((key) => key !== "access" && state.settings[key] !== settings[key]);
     const next: MapState = { ...state, settings, passwordHash, rerenderRequired: state.rerenderRequired || rerender };
     // Raising the limit above what is stored, or removing it, lets rendering continue.
-    const size = await directorySize(this.dataDir(row)).catch(() => 0);
+    const size = await this.servers.sandbox(row).size(DATA_DIR);
     const resume = state.diskLimitHit && (settings.maxDiskMb === 0 || size < settings.maxDiskMb * 1024 * 1024);
     if (resume) next.diskLimitHit = false;
     await this.save(row, next);
@@ -338,12 +349,13 @@ export class MapService {
     const dir = this.configDir(row);
     const s = state.settings;
     const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-    await fsp.mkdir(path.join(dir, "maps"), { recursive: true });
+    const sb = this.servers.sandbox(row);
+    await sb.mkdir(`${dir}/maps`);
+    const read = async (file: string) => (await sb.readFileIfExists(file, MAX_CONF))?.toString("utf8") ?? "";
     const write = async (file: string, lines: string[]) => {
-      const p = path.join(dir, file);
-      const text = await fsp.readFile(p, "utf8").catch(() => "");
+      const text = await read(`${dir}/${file}`);
       const next = withManagedBlock(text, lines);
-      if (text !== next) await fsp.writeFile(p, next);
+      if (text !== next) await sb.writeText(`${dir}/${file}`, next);
     };
     await write("core.conf", coreConf(s, cores, state.eulaAcceptedAt > 0));
     await write("webserver.conf", webserverConf(state.port));
@@ -356,22 +368,22 @@ export class MapService {
     const level = parsedLevel.data;
     for (const [suffix, dimension, sorting] of [["", "overworld", 0], ["_nether", "the_nether", 100], ["_the_end", "the_end", 200]] as const) {
       const id = worldMapId(level, suffix);
-      const file = path.join(dir, "maps", `${id}.conf`);
-      if (await exists(file)) continue;
+      const file = `${dir}/maps/${id}.conf`;
+      if (await sb.exists(file)) continue;
       const world = SOFTWARE_INFO[row.software].addons === "plugins" ? `${level}${suffix}` : level;
-      await fsp.writeFile(file, `world: ${JSON.stringify(world)}\ndimension: "minecraft:${dimension}"\nname: ${JSON.stringify(id)}\nsorting: ${sorting}\n`);
+      await sb.writeText(file, `world: ${JSON.stringify(world)}\ndimension: "minecraft:${dimension}"\nname: ${JSON.stringify(id)}\nsorting: ${sorting}\n`);
     }
     const wanted = { overworld: s.overworld, nether: s.nether, end: s.end } as const;
     for (const m of await this.mapFiles(row)) {
-      const current = path.join(dir, "maps", m.file);
-      const text = await fsp.readFile(current, "utf8");
+      const current = `${dir}/maps/${m.file}`;
+      const text = await read(current);
       const dim = dimensionOf(text);
       const enabled = dim === "other" ? true : wanted[dim];
       const base = m.file.replace(/\.disabled$/, "");
-      const target = path.join(dir, "maps", base);
+      const target = `${dir}/maps/${base}`;
       const next = withManagedBlock(text, mapConf(s, dim, enabled));
-      if (text !== next) await fsp.writeFile(current, next);
-      if (target !== current) await fsp.rename(current, target);
+      if (text !== next) await sb.writeText(current, next);
+      if (target !== current) await sb.move(current, target, { replace: true });
     }
   }
 
@@ -380,11 +392,12 @@ export class MapService {
     if (this.servers.agent.isRunning(row.id)) throw conflict("Stop the server before removing the map");
     const jar = await this.jar(row);
     if (jar) await this.game.removePlugin(row, jar, actor);
-    await fsp.rm(path.join(row.directory, STATE_FILE), { force: true });
+    await this.servers.remember(row.id, { mapState: "" });
     this.states.delete(row.id);
     if (deleteData) {
-      await fsp.rm(this.dataDir(row), { recursive: true, force: true });
-      await fsp.rm(this.configDir(row), { recursive: true, force: true });
+      const sb = this.servers.sandbox(row);
+      await sb.rm(DATA_DIR, { force: true });
+      await sb.rm(this.configDir(row), { force: true });
       this.sizes.delete(row.id);
     }
     await this.activity.event(row.id, "map.removed", `Live map removed${deleteData ? " with its data" : ""}`, { actor, level: "warn" });
@@ -485,8 +498,11 @@ export class MapService {
   private async allowedMaps(row: ServerRow): Promise<string[]> {
     const s = (await this.state(row))?.settings ?? DEFAULT_MAP_SETTINGS;
     const out: string[] = [];
+    const sb = this.servers.sandbox(row);
     for (const m of await this.mapFiles(row)) {
-      const dim = dimensionOf(await fsp.readFile(path.join(this.configDir(row), "maps", m.file), "utf8"));
+      const conf = await sb.readFile(`${this.configDir(row)}/maps/${m.file}`, MAX_CONF).catch(() => null);
+      if (!conf) continue;
+      const dim = dimensionOf(conf.toString("utf8"));
       if (m.enabled && (dim === "other" || s[dim])) out.push(m.file.replace(/\.conf$/, ""));
     }
     return out;

@@ -78,7 +78,7 @@ console.log("worlds after first start:", JSON.stringify(before));
 ok(original?.name === "world" && original.dimensions.includes("nether") && original.dimensions.includes("the_end"), `Paper generated "world" with ${original?.dimensions.join(", ")}`);
 
 // Export while the server runs.
-const exp = await fetch(`${base}/api/servers/${s.id}/worlds/world/export`, { headers: { cookie } });
+const exp = await fetch(`${base}/api/servers/${s.id}/worlds/world/export`, { headers: { cookie, "x-csrf-token": csrf } });
 const archive = Buffer.from(await exp.arrayBuffer());
 const disposition = exp.headers.get("content-disposition") ?? "";
 ok(exp.status === 200 && archive.length > 1000 && archive.subarray(0, 2).toString() === "PK", `export of the running world is a ${(archive.length / 1e6).toFixed(1)} MB zip`);

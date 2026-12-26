@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { canAccess, commandSchema, type WsClientMessage } from "@craftpanel/shared";
 import type { AppContext } from "../context";
-import type { HubClient } from "../hub";
+import { consoleFor, type HubClient } from "../hub";
 import { isRequestOriginAllowed } from "../deployment";
 
 /**
@@ -54,7 +54,7 @@ export async function wsRoutes(app: FastifyInstance, ctx: AppContext) {
             client.subscriptions.set(msg.serverId, ctx.agent.watch(msg.serverId));
             ctx.hub.send(client, { type: "status", serverId: msg.serverId, status: ctx.agent.status(msg.serverId) });
             ctx.hub.send(client, { type: "players", serverId: msg.serverId, players: ctx.agent.info(msg.serverId).players });
-            ctx.hub.send(client, { type: "console", serverId: msg.serverId, lines: ctx.agent.history(msg.serverId, 1000), replay: true });
+            ctx.hub.send(client, { type: "console", serverId: msg.serverId, lines: consoleFor(client.access, msg.serverId, ctx.agent.history(msg.serverId, 1000)), replay: true });
             const metrics = ctx.agent.latestMetrics(msg.serverId);
             if (metrics) ctx.hub.send(client, { type: "metrics", serverId: msg.serverId, metrics });
             return;

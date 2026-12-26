@@ -61,6 +61,15 @@ interface PendingQuery {
 }
 
 const RING_SIZE = 2000;
+/** Longer console lines are cut: nothing Minecraft says is that long, and every line is matched against many patterns. */
+const MAX_LINE = 16 * 1024;
+
+const SERVER_ENV = /^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_\w+|TZ|TERM|TMPDIR|TMP|TEMP|JAVA_HOME|LD_LIBRARY_PATH|LD_PRELOAD|MALLOC_\w+|XDG_\w+|(?:HTTPS?|NO|ALL)_PROXY|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT|OS|USERNAME|USERPROFILE|USERDOMAIN|HOMEDRIVE|HOMEPATH|PUBLIC|APPDATA|LOCALAPPDATA|ALLUSERSPROFILE|PROGRAM\w+(?:\(X86\))?|COMMONPROGRAM\w+(?:\(X86\))?|COMPUTERNAME|NUMBER_OF_PROCESSORS|PROCESSOR_\w+)$/i;
+
+/** What a server and its plugins get to see of CraftPanel's environment: the system's variables, none of its settings or keys. */
+export function serverEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => SERVER_ENV.test(name))) as NodeJS.ProcessEnv;
+}
 
 /**
  * One Minecraft server process. Owns the child process, its stdin, a ring
@@ -159,7 +168,7 @@ export class ManagedServer extends EventEmitter<ManagedServerEvents> {
       stdio: "pipe",
       windowsHide: true,
       shell: false,
-      env: { ...process.env, JAVA_TOOL_OPTIONS: undefined } as NodeJS.ProcessEnv,
+      env: serverEnv(),
     });
     this.child = child;
     this.awaitingPid = !!launch.reportsPid;
@@ -222,23 +231,26 @@ export class ManagedServer extends EventEmitter<ManagedServerEvents> {
   private pipe(stream: NodeJS.ReadableStream, name: "stdout" | "stderr") {
     const decoder = new StringDecoder("utf8");
     let partial = "";
+    // The rest of an overlong line is dropped; read as a line of its own it could pass for a message of the server.
+    let dropping = false;
     stream.on("data", (chunk: Buffer) => {
       partial += decoder.write(chunk);
       let idx;
       while ((idx = partial.indexOf("\n")) >= 0) {
         const raw = partial.slice(0, idx).replace(/\r$/, "");
         partial = partial.slice(idx + 1);
-        this.handleLine(raw, name);
+        if (!dropping) this.handleLine(raw.slice(0, MAX_LINE), name);
+        dropping = false;
       }
-      // Guard against unbounded partial lines.
-      if (partial.length > 64 * 1024) {
-        this.handleLine(partial, name);
+      if (partial.length > MAX_LINE) {
+        if (!dropping) this.handleLine(partial.slice(0, MAX_LINE), name);
+        dropping = true;
         partial = "";
       }
     });
     stream.on("end", () => {
       partial += decoder.end();
-      if (partial) this.handleLine(partial, name);
+      if (partial && !dropping) this.handleLine(partial.slice(0, MAX_LINE), name);
     });
   }
 
@@ -284,10 +296,12 @@ export class ManagedServer extends EventEmitter<ManagedServerEvents> {
     const list = parseListCount(parsed.message);
     if (list) this.maxPlayers = list.max;
 
-    if (!internal) this.push({ stream, level, text: stripTrailing(raw) });
+    if (!internal) this.push({ stream, level, text: raw.trimEnd() });
   }
 
   private onSignal(signal: LogSignal) {
+    // Reasons for a failed start. Later the same words are someone talking about them.
+    if ((signal.kind === "port-in-use" || signal.kind === "eula") && this._status !== "starting") return;
     switch (signal.kind) {
       case "done":
         this.readyAt = Date.now();
@@ -339,7 +353,7 @@ export class ManagedServer extends EventEmitter<ManagedServerEvents> {
   }
 
   private push(line: Omit<ConsoleLine, "seq" | "ts">) {
-    line = { ...line, text: line.text.slice(0, 16_384) };
+    line = { ...line, text: line.text.slice(0, MAX_LINE) };
     const full: ConsoleLine = { ...line, seq: ++this.seq, ts: Date.now() };
     this.ring.push(full);
     this.ringBytes += Buffer.byteLength(JSON.stringify(full));
@@ -452,10 +466,6 @@ export class ManagedServer extends EventEmitter<ManagedServerEvents> {
     this.ring = [];
     this.ringBytes = 0;
   }
-}
-
-function stripTrailing(s: string): string {
-  return s.replace(/\s+$/, "");
 }
 
 /** `-jar file`, or `@file` for an argument file (NeoForge writes unix_args.txt and win_args.txt; pick this OS's). */

@@ -30,8 +30,8 @@ ok(hist.range === "1h" && hist.samples.length >= 2 && hist.samples.every((m, i, 
 ok(last.tps > 0 && last.tps <= 20 && last.mspt > 0 && last.cpuPercent >= 0 && last.memoryBytes > 100e6, `tps ${last.tps}, mspt ${last.mspt}, cpu ${last.cpuPercent}%, rss ${(last.memoryBytes / 1e6).toFixed(0)} MB`);
 
 // A dashboard gets the same samples live.
-const { cookie } = c.session();
-const ws = new WebSocket(base.replace(/^http/, "ws") + "/api/ws", { headers: { cookie, origin: base } });
+const { cookie, csrf } = c.session();
+const ws = new WebSocket(base.replace(/^http/, "ws") + "/api/ws", { headers: { cookie, "x-csrf-token": csrf, origin: base } });
 const live = [];
 ws.onmessage = (ev) => {
   const m = JSON.parse(ev.data);

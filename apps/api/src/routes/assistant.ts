@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { assistantDecisionSchema, assistantMessageSchema, assistantSettingsSchema, badRequest, type AssistantSettings } from "@craftpanel/shared";
 import { SESSION_COOKIE } from "../auth/sessions";
-import { actorOf, noContent, requirePermission, requireUser, type AppContext } from "../context";
+import { actorOf, noContent, requirePermission, requireReadyUser, type AppContext } from "../context";
 import { REDACTED } from "../services/settings";
 import { parse } from "../validate";
 
@@ -11,7 +11,7 @@ type IdParams = { Params: { id: string } };
 export async function assistantRoutes(app: FastifyInstance, ctx: AppContext) {
   const { assistant } = ctx;
 
-  app.get("/api/assistant", async (req) => assistant.status(requireUser(req)));
+  app.get("/api/assistant", async (req) => assistant.status(requireReadyUser(req)));
 
   // ---- settings (owner) -------------------------------------------------------------------
 
@@ -50,20 +50,20 @@ export async function assistantRoutes(app: FastifyInstance, ctx: AppContext) {
 
   // ---- conversations -------------------------------------------------------------------------
 
-  app.get("/api/assistant/conversations", async (req) => assistant.list(requireUser(req)));
+  app.get("/api/assistant/conversations", async (req) => assistant.list(requireReadyUser(req)));
   app.post("/api/assistant/conversations", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req) => {
-    const user = requireUser(req);
+    const user = requireReadyUser(req);
     const body = parse(assistantMessageSchema, req.body);
     return assistant.send(user, req.cookies[SESSION_COOKIE] ?? "", req.ip, body);
   });
-  app.get<IdParams>("/api/assistant/conversations/:id", async (req) => assistant.get(requireUser(req), req.params.id));
+  app.get<IdParams>("/api/assistant/conversations/:id", async (req) => assistant.get(requireReadyUser(req), req.params.id));
   app.post<IdParams>("/api/assistant/conversations/:id/decision", async (req) => {
     const body = parse(assistantDecisionSchema, req.body);
-    return assistant.decide(requireUser(req), req.params.id, body.toolCallId, body.approve);
+    return assistant.decide(requireReadyUser(req), req.params.id, body.toolCallId, body.approve);
   });
-  app.post<IdParams>("/api/assistant/conversations/:id/cancel", async (req) => assistant.cancel(requireUser(req), req.params.id));
+  app.post<IdParams>("/api/assistant/conversations/:id/cancel", async (req) => assistant.cancel(requireReadyUser(req), req.params.id));
   app.delete<IdParams>("/api/assistant/conversations/:id", async (req, reply) => {
-    assistant.remove(requireUser(req), req.params.id);
+    assistant.remove(requireReadyUser(req), req.params.id);
     return noContent(reply);
   });
 }

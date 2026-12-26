@@ -78,6 +78,13 @@
       "when": 1798296606100,
       "tag": "0010_blue_hawkeye",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798299556087,
+      "tag": "0011_zippy_golden_guardian",
+      "breakpoints": true
     }
   ]
 }

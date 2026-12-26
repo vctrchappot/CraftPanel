@@ -89,6 +89,14 @@ export const servers = sqliteTable("servers", {
   lastExitCode: integer("last_exit_code"),
   lastError: text("last_error"),
   maxPlayers: integer("max_players").notNull().default(20),
+  /**
+   * What CraftPanel decided about this server's live map and, for a proxy, its backends and forwarding secret. Kept
+   * here and not in the server's folder, where the server and its plugins could change it. Null: written by a version
+   * that kept it in the folder, taken over from there once; empty: nothing set up.
+   */
+  mapState: text("map_state"),
+  proxyConfig: text("proxy_config"),
+  proxySecret: text("proxy_secret"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

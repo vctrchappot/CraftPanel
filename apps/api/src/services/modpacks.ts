@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import type { SafeDir } from "@craftpanel/backup";
 import { badRequest, notFound } from "@craftpanel/shared";
 import { downloadModpack, readModpack, type ModpackInfo } from "@craftpanel/minecraft-providers";
 
@@ -75,17 +76,11 @@ export class ModpackStaging {
   }
 
   /** Move the staged pack into a new server directory. */
-  async claim(id: string, directory: string): Promise<void> {
+  async claim(id: string, directory: SafeDir): Promise<void> {
     const { file, ...prepared } = await this.get(id);
-    const target = path.join(directory, PENDING_MODPACK);
-    try {
-      await fsp.rename(file, target);
-    } catch {
-      // Different file system (custom storage location).
-      await fsp.copyFile(file, target);
-      await fsp.rm(file, { force: true });
-    }
-    await fsp.writeFile(path.join(directory, MODPACK_RECORD), JSON.stringify({ ...prepared.info, source: prepared.source, installedAt: null }, null, 2));
+    await directory.copyIn(file, PENDING_MODPACK);
+    await fsp.rm(file, { force: true });
+    await directory.writeFile(MODPACK_RECORD, JSON.stringify({ ...prepared.info, source: prepared.source, installedAt: null }, null, 2));
     await fsp.rm(`${file}.json`, { force: true });
   }
 

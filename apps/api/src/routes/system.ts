@@ -12,7 +12,7 @@ import { detectHost, freeDiskSpace } from "@craftpanel/server-runtime";
 import { dashboardUrls, isClientAllowed, isPrivateNetwork, lanAddresses, parseNetwork } from "@craftpanel/network";
 import { isSecureRequest } from "../deployment";
 import { deploymentDiagnostics } from "../diagnostics";
-import { actorOf, canSee, noContent, requirePermission, requireUser, visibleServerIds, type AppContext } from "../context";
+import { actorOf, canSee, noContent, requirePermission, requireReadyUser, visibleServerIds, type AppContext } from "../context";
 import { REDACTED } from "../services/settings";
 import { isDiscordWebhook } from "../services/notifications";
 import { parse } from "../validate";
@@ -92,7 +92,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     return ctx.schedules.runs(req.params.id);
   });
   app.get<{ Querystring: { cron?: string } }>("/api/schedules/preview", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     const cron = String(req.query.cron ?? "");
     const error = validateCron(cron);
     return { error, next: error ? [] : nextRuns(cron, 5).map((d) => d.getTime()) };
@@ -101,15 +101,15 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   // ---- catalog: software, versions, java -------------------------------------------
 
   app.get("/api/catalog/software", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     return Object.values(PROVIDERS).map((p) => ({ id: p.id, label: p.label, description: p.description, supportsPlugins: p.supportsPlugins, addons: SOFTWARE_INFO[p.id].addons }));
   });
   app.get<{ Params: { software: string } }>("/api/catalog/:software/versions", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     return getProvider(req.params.software).listVersions();
   });
   app.get<{ Params: { software: string; version: string } }>("/api/catalog/:software/versions/:version", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     const p = getProvider(req.params.software);
     const version = parse(z.string().regex(/^[A-Za-z0-9._-]{1,64}$/), req.params.version);
     const [builds, java] = await Promise.all([p.listBuilds(version), p.javaRequirement(version)]);
@@ -121,7 +121,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     };
   });
   app.get("/api/catalog/settings", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     return { groups: SETTING_GROUPS, settings: SETTINGS };
   });
 
@@ -148,7 +148,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.get("/api/system", async (req) => {
-    const me = requireUser(req);
+    const me = requireReadyUser(req);
     const disk = await freeDiskSpace(ctx.config.layout.root);
     const rows = (await ctx.servers.rows()).filter((r) => canSee(me, r.id));
     const running = rows.filter((r) => ctx.agent.isRunning(r.id));
@@ -190,7 +190,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.get<{ Querystring: { range?: string } }>("/api/system/metrics", async (req): Promise<SystemMetricsResponse> => {
-    const me = requireUser(req);
+    const me = requireReadyUser(req);
     const raw = req.query.range ?? "1h";
     if (!(METRIC_RANGES as readonly string[]).includes(raw)) throw badRequest(`Unknown range: ${raw}`, `Use one of: ${METRIC_RANGES.join(", ")}.`);
     const host = await ctx.monitoring.hostHistory(raw as MetricRange);
@@ -243,7 +243,7 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
     return ctx.updates.progress();
   });
   app.get("/api/updates/whats-new", async (req) => {
-    requireUser(req);
+    requireReadyUser(req);
     return ctx.updates.whatsNew();
   });
 

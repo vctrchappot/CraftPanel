@@ -103,7 +103,7 @@ try {
     const times = [];
     for (let i = 0; i < 100; i++) {
       const s = performance.now();
-      const r = await fetch(base + url, { headers: { cookie } });
+      const r = await fetch(base + url, { headers: { cookie, "x-csrf-token": csrf } });
       await r.arrayBuffer();
       times.push(performance.now() - s);
     }

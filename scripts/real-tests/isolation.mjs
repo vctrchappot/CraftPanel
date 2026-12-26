@@ -130,10 +130,10 @@ try {
   await c.command(A.id, "save-all flush");
   await c.sleep(2000);
   const levelMode = (await fs.stat(path.join(dirA, "world", "level.dat"))).mode & 0o777;
-  const download = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/files/download?path=${encodeURIComponent("world/level.dat")}`, { headers: { cookie: c.session().cookie } });
+  const download = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/files/download?path=${encodeURIComponent("world/level.dat")}`, { headers: { cookie: c.session().cookie, "x-csrf-token": c.session().csrf } });
   assert.equal(download.status, 200, `level.dat download: ${download.status}`);
   assert((await download.arrayBuffer()).byteLength > 100);
-  const exported = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/worlds/world/export`, { headers: { cookie: c.session().cookie } });
+  const exported = await fetch(`http://127.0.0.1:${port}/api/servers/${A.id}/worlds/world/export`, { headers: { cookie: c.session().cookie, "x-csrf-token": c.session().csrf } });
   assert.equal(exported.status, 200, `world export: ${exported.status}`);
   assert((await exported.arrayBuffer()).byteLength > 10_000);
   record("dashboard-reads-writes-and-backs-up-game-files", { backup: backup.id, levelDatModeAfterSave: levelMode.toString(8) });

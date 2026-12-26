@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import net, { type Socket } from "node:net";
@@ -10,7 +11,7 @@ import type { RuntimePathAccess } from "./access";
 import type { IsolationStatus } from "./isolation";
 import type { LimitSupport } from "./limiter";
 import type { TunnelLine, TunnelProcess, TunnelRunner, TunnelSpec } from "./tunnel-host";
-import { channel, COMMAND_TTL_MS, emptyRuntimeInfo, RUNTIME_PROTOCOL, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
+import { channel, COMMAND_TTL_MS, emptyRuntimeInfo, handshakeProof, sameText, RUNTIME_PROTOCOL, prepareRuntimeEndpoint, type RuntimeSnapshot } from "./protocol";
 
 /** A dashboard connection, never an owner of Minecraft processes. No command retries. */
 export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeAgent {
@@ -44,13 +45,22 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
     try {
       const paths = await prepareRuntimeEndpoint(this.dataDir);
       const token = (await fs.readFile(paths.token, "utf8")).trim();
+      // Older runtimes know only the token itself.
+      const handshake = (await fs.readFile(paths.handshake, "utf8").catch((err: NodeJS.ErrnoException) => { if (err.code === "ENOENT") return ""; throw err; })).trim();
+      const nonce = handshake ? crypto.randomBytes(24).toString("hex") : null;
       if (this.closed) throw this.unavailable();
       await new Promise<void>((resolve, reject) => {
         const socket = net.connect(paths.endpoint);
         this.socket = socket;
         const timeout = setTimeout(() => { this.report("handshake-timeout"); reject(this.unavailable()); socket.destroy(); }, 3000);
+        let trusted = nonce === null;
         this.sendFrame = channel(socket, (m) => {
-          if (m.type === "snapshot") {
+          if (!trusted) {
+            const nonces = nonce! + String(m.nonce);
+            trusted = m.type === "challenge" && typeof m.proof === "string" && sameText(m.proof, handshakeProof(token, "runtime", nonces));
+            if (!trusted) { this.report("invalid-handshake"); socket.destroy(); return; }
+            this.sendFrame?.({ type: "hello", protocol: RUNTIME_PROTOCOL, proof: handshakeProof(token, "dashboard", nonces) });
+          } else if (m.type === "snapshot") {
             const s = m.snapshot as RuntimeSnapshot;
             this.snapshots.set(s.id, { ...s, lines: s.lines ?? this.snapshots.get(s.id)?.lines ?? [] });
           } else if (m.type === "tunnel" || m.type === "tunnelLine") {
@@ -89,7 +99,7 @@ export class RuntimeClient extends EventEmitter<AgentEvents> implements RuntimeA
         socket.once("connect", () => {
           this.snapshots.clear();
           this.tunnels.reset();
-          this.sendFrame?.({ type: "hello", protocol: RUNTIME_PROTOCOL, token });
+          this.sendFrame?.({ type: "hello", protocol: RUNTIME_PROTOCOL, ...(nonce ? { nonce } : { token }) });
         });
         socket.on("error", (error) => this.report("socket-error", error));
         socket.once("close", () => {

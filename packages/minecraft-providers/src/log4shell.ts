@@ -1,5 +1,4 @@
-import fsp from "node:fs/promises";
-import path from "node:path";
+import { SafeDir } from "@craftpanel/backup";
 import { download, hashFile } from "./download";
 
 /**
@@ -68,13 +67,8 @@ export function hasOwnLog4jSettings(jvmArgs: string[]): boolean {
 }
 
 /** Make sure the patched config file is in the server directory (downloaded from Mojang, SHA-1 verified). */
-export async function ensureLog4jConfig(directory: string, file: Log4jConfigFile, signal?: AbortSignal): Promise<void> {
-  const target = path.join(directory, file.name);
-  try {
-    await fsp.access(target);
-    if ((await hashFile(target, "sha1")) === file.sha1) return;
-  } catch {
-    /* missing: download below */
-  }
+export async function ensureLog4jConfig(directory: string | SafeDir, file: Log4jConfigFile, signal?: AbortSignal): Promise<void> {
+  const target = { dir: typeof directory === "string" ? new SafeDir(directory) : directory, rel: file.name };
+  if ((await hashFile(target, "sha1").catch(() => null)) === file.sha1) return;
   await download({ url: file.url, destination: target, checksum: { algorithm: "sha1", value: file.sha1 }, signal, maxBytes: 64 * 1024 });
 }

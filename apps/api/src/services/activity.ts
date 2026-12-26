@@ -69,9 +69,10 @@ export class ActivityService {
     return this.db.select().from(auditLog).orderBy(desc(auditLog.id)).limit(Math.min(limit, 1000));
   }
 
-  /** Keep the database bounded. */
-  async prune(maxAgeDays = 90) {
-    const cutoff = Date.now() - maxAgeDays * 86400_000;
-    await this.db.delete(events).where(lt(events.createdAt, cutoff));
+  /** Keep the database bounded. The audit log, which includes IP addresses, is kept for a year. */
+  async prune(maxAgeDays = 90, auditDays = 365) {
+    const before = (days: number) => Date.now() - days * 86400_000;
+    await this.db.delete(events).where(lt(events.createdAt, before(maxAgeDays)));
+    await this.db.delete(auditLog).where(lt(auditLog.createdAt, before(auditDays)));
   }
 }

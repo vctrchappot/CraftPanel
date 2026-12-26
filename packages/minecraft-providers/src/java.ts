@@ -69,8 +69,19 @@ async function findJavaUnder(dir: string, depth = 4): Promise<string | null> {
 export class JavaManager {
   constructor(private readonly runtimesDir: string, private readonly tmpDir: string) {}
 
-  /** Runtimes downloaded by CraftPanel plus JAVA_HOME and `java` on PATH. */
-  async detect(): Promise<JavaRuntimeInfo[]> {
+  private found: { at: number; list: Promise<JavaRuntimeInfo[]> } | null = null;
+
+  /** Runtimes downloaded by CraftPanel plus JAVA_HOME and `java` on PATH; looked up at most once a minute (every candidate is started). */
+  detect(): Promise<JavaRuntimeInfo[]> {
+    if (!this.found || Date.now() - this.found.at > 60_000) {
+      const list = this.search();
+      this.found = { at: Date.now(), list };
+      list.catch(() => (this.found = null));
+    }
+    return this.found.list;
+  }
+
+  private async search(): Promise<JavaRuntimeInfo[]> {
     const found = new Map<string, JavaRuntimeInfo>();
     const add = async (p: string, managed: boolean) => {
       const resolved = path.resolve(p);
@@ -120,7 +131,10 @@ export class JavaManager {
       onProgress?.(`Waiting for the Java ${major} download of another server`, null);
       return running;
     }
-    const run = this.download(major, onProgress, signal).finally(() => this.installing.delete(major));
+    const run = this.download(major, onProgress, signal).finally(() => {
+      this.installing.delete(major);
+      this.found = null;
+    });
     this.installing.set(major, run);
     return run;
   }

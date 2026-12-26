@@ -203,6 +203,45 @@ describe("independent runtime transport", () => {
     }
   });
 
+  it("never tells the token to a program that listens in the runtime's place", async () => {
+    const { dir, runtime, client } = await fixture();
+    await client.disconnect();
+    await runtime.close();
+    const paths = await prepareRuntimeEndpoint(dir);
+    await fs.rm(paths.endpoint, { force: true }).catch(() => undefined);
+    const token = (await fs.readFile(paths.token, "utf8")).trim();
+    let heard = "";
+    const fake = net.createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.on("data", (d) => { heard += d; socket.write(JSON.stringify({ type: "challenge", nonce: "00", proof: "0".repeat(64) }) + "\n" + JSON.stringify({ type: "ready", protocol: RUNTIME_PROTOCOL, epoch: "e", session: "s" }) + "\n"); });
+    });
+    await new Promise<void>((resolve) => fake.listen(paths.endpoint, resolve));
+    try {
+      const victim = new RuntimeClient(dir);
+      clients.push(victim);
+      await expect(victim.connect()).rejects.toThrow();
+      expect(victim.connected).toBe(false);
+      expect(heard).toContain("nonce");
+      expect(heard).not.toContain(token);
+      expect(heard).not.toContain("proof");
+    } finally { await new Promise((resolve) => fake.close(resolve)); }
+  });
+
+  it("still works with a runtime from before the handshake", async () => {
+    const { dir, client } = await fixture();
+    await client.disconnect();
+    await fs.rm(runtimePaths(dir).handshake);
+    const older = new RuntimeClient(dir);
+    clients.push(older);
+    await older.connect();
+    expect(older.connected).toBe(true);
+  });
+
+  it.skipIf(process.platform === "win32")("does not run a program just because it was asked about it", async () => {
+    const { client } = await fixture();
+    await expect(client.checkPaths(os.tmpdir(), process.execPath)).rejects.toThrow(/Unsupported/);
+  });
+
   it("rejects expired commands and closes on replayed sequence numbers", async () => {
     const { dir, runtime, client } = await fixture();
     await client.start("test", spec);

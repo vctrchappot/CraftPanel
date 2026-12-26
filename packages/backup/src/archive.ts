@@ -7,7 +7,8 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import yazl from "yazl";
 import yauzl from "yauzl";
-import { resolveInside, PathError } from "./safe-path";
+import { PathError } from "./safe-path";
+import { SafeDir, safePath, type FileRef } from "./safe-fs";
 
 export interface ZipProgress {
   bytesProcessed: number;
@@ -16,8 +17,8 @@ export interface ZipProgress {
 }
 
 export interface CreateZipOptions {
-  /** Directory whose contents are archived. */
-  sourceDir: string;
+  /** Directory whose contents are archived; links are left out and never followed. */
+  sourceDir: string | SafeDir;
   /** Destination .zip file (written to a temporary file first, then renamed). */
   destination: string;
   /** Return true to skip a relative path (POSIX separators). */
@@ -28,48 +29,22 @@ export interface CreateZipOptions {
   signal?: AbortSignal;
 }
 
-interface WalkEntry {
-  abs: string;
-  rel: string;
-  size: number;
-  mtime: Date;
-  dir: boolean;
-}
-
-async function walk(root: string, exclude: CreateZipOptions["exclude"]): Promise<WalkEntry[]> {
-  const out: WalkEntry[] = [];
-  async function rec(dir: string, rel: string) {
-    const entries = await fsp.readdir(dir, { withFileTypes: true });
-    for (const e of entries) {
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      const abs = path.join(dir, e.name);
-      // Symlinks are never followed so archives cannot capture files outside the server.
-      if (e.isSymbolicLink()) continue;
-      if (e.isDirectory()) {
-        if (exclude?.(r, true)) continue;
-        const st = await fsp.stat(abs);
-        out.push({ abs, rel: r, size: 0, mtime: st.mtime, dir: true });
-        await rec(abs, r);
-      } else if (e.isFile()) {
-        if (exclude?.(r, false)) continue;
-        const st = await fsp.stat(abs);
-        out.push({ abs, rel: r, size: st.size, mtime: st.mtime, dir: false });
-      }
-    }
-  }
-  await rec(root, "");
-  return out;
-}
-
 /** Create a zip archive and return its SHA-256 and size. */
 export async function createZip(opts: CreateZipOptions): Promise<{ sha256: string; size: number; files: number }> {
-  const entries = await walk(opts.sourceDir, opts.exclude);
+  const source = typeof opts.sourceDir === "string" ? new SafeDir(opts.sourceDir) : opts.sourceDir;
+  const entries = await source.walk("", opts.exclude);
   const totalBytes = entries.reduce((n, e) => n + e.size, 0);
   const prefix = opts.prefix ? opts.prefix.replace(/\/+$/, "") + "/" : "";
   const zip = new yazl.ZipFile();
   // yazl does not listen for errors on lazy streams; an unreadable file must fail the archive, not the process.
-  const fail = (err: Error) => (zip.outputStream as unknown as NodeJS.ReadableStream & { destroy(e: Error): void }).destroy(err);
+  let failure: Error | null = null;
+  const fail = (err: Error) => {
+    failure ??= err;
+    (zip.outputStream as unknown as NodeJS.ReadableStream & { destroy(e: Error): void }).destroy(err);
+  };
   zip.on("error", fail);
+  // The first files are read before the pipeline below listens.
+  zip.outputStream.on("error", () => undefined);
   let processed = 0;
   let lastEmit = 0;
   const emit = (file?: string, force = false) => {
@@ -88,7 +63,6 @@ export async function createZip(opts: CreateZipOptions): Promise<{ sha256: strin
     const compress = !/\.(mca|mcc|zip|jar|png|gz|ogg)$/i.test(e.rel);
     zip.addReadStreamLazy(prefix + e.rel, { mtime: e.mtime, size: e.size, compress }, (cb) => {
       if (opts.signal?.aborted) return cb(new Error("Backup cancelled"), undefined as never);
-      const rs = fs.createReadStream(e.abs);
       const counter = new Transform({
         transform(chunk: Buffer, _enc, done) {
           processed += chunk.length;
@@ -96,9 +70,14 @@ export async function createZip(opts: CreateZipOptions): Promise<{ sha256: strin
           done(null, chunk);
         },
       });
-      rs.on("error", (err) => counter.destroy(err));
       counter.on("error", fail);
-      cb(null, rs.pipe(counter));
+      // Opened only now, long after the folder was listed: the file may have been swapped for a link since.
+      source.open(e.rel).then(({ handle }) => {
+        const rs = handle.createReadStream();
+        rs.on("error", (err) => counter.destroy(err));
+        counter.on("close", () => rs.destroy());
+        cb(null, rs.pipe(counter));
+      }, fail);
     });
   }
   zip.end();
@@ -119,16 +98,15 @@ export async function createZip(opts: CreateZipOptions): Promise<{ sha256: strin
     await fsp.rename(tmp, opts.destination);
   } catch (err) {
     await fsp.rm(tmp, { force: true });
-    throw err;
+    throw failure ?? err;
   }
   emit(undefined, true);
   return { sha256: hash.digest("hex"), size, files: entries.filter((e) => !e.dir).length };
 }
 
-export async function sha256File(file: string): Promise<string> {
-  const hash = crypto.createHash("sha256");
-  await pipeline(fs.createReadStream(file), hash);
-  return hash.digest("hex");
+export async function sha256File(file: FileRef): Promise<string> {
+  const at = safePath(file);
+  return at.dir.hashFile(at.rel, "sha256");
 }
 
 export interface ZipEntryInfo {
@@ -156,9 +134,12 @@ function checkEntryName(name: string): void {
   if (name.split("/").some((seg) => seg === "..")) throw new PathError(`Unsafe archive entry "${name}"`);
 }
 
-async function forEachEntry(file: string, fn: (entry: yauzl.Entry, zip: yauzl.ZipFile) => Promise<void>): Promise<void> {
-  const zip = await yauzl.openPromise(file, { lazyEntries: true, validateEntrySizes: true, strictFileNames: false, decodeStrings: true } as yauzl.Options);
+async function forEachEntry(file: FileRef, fn: (entry: yauzl.Entry, zip: yauzl.ZipFile) => Promise<void>): Promise<void> {
+  const at = safePath(file);
+  const { handle } = await at.dir.open(at.rel);
   try {
+    // Never closed through yauzl: that would close the descriptor the handle owns.
+    const zip = await yauzl.fromFdPromise(handle.fd, { lazyEntries: true, autoClose: false, validateEntrySizes: true, strictFileNames: false, decodeStrings: true } as yauzl.Options);
     await new Promise<void>((resolve, reject) => {
       zip.on("error", reject);
       zip.on("end", () => resolve());
@@ -168,12 +149,12 @@ async function forEachEntry(file: string, fn: (entry: yauzl.Entry, zip: yauzl.Zi
       zip.readEntry();
     });
   } finally {
-    zip.close();
+    await handle.close();
   }
 }
 
 /** Read a single (small) entry from an archive; returns null if absent. */
-export async function readZipEntry(file: string, name: string, maxBytes = 1024 * 1024): Promise<Buffer | null> {
+export async function readZipEntry(file: FileRef, name: string, maxBytes = 1024 * 1024): Promise<Buffer | null> {
   let found: Buffer | null = null;
   await forEachEntry(file, async (entry, zip) => {
     if (found || entry.fileName !== name) return;
@@ -186,7 +167,7 @@ export async function readZipEntry(file: string, name: string, maxBytes = 1024 *
   return found;
 }
 
-export async function listZip(file: string): Promise<ZipEntryInfo[]> {
+export async function listZip(file: FileRef): Promise<ZipEntryInfo[]> {
   const out: ZipEntryInfo[] = [];
   await forEachEntry(file, async (e) => {
     out.push({ name: e.fileName, size: e.uncompressedSize, compressedSize: e.compressedSize, directory: e.fileName.endsWith("/") });
@@ -198,7 +179,7 @@ export async function listZip(file: string): Promise<ZipEntryInfo[]> {
  * Verify an archive: optional SHA-256 match plus decompression of every
  * entry with CRC-32 comparison.
  */
-export async function verifyZip(file: string, expectedSha256?: string | null): Promise<{ ok: boolean; entries: number; error?: string }> {
+export async function verifyZip(file: FileRef, expectedSha256?: string | null): Promise<{ ok: boolean; entries: number; error?: string }> {
   try {
     if (expectedSha256) {
       const actual = await sha256File(file);
@@ -220,8 +201,8 @@ export async function verifyZip(file: string, expectedSha256?: string | null): P
 }
 
 export interface ExtractOptions {
-  file: string;
-  destination: string;
+  file: FileRef;
+  destination: string | SafeDir;
   /** Only extract entries under this prefix (the prefix is stripped). */
   stripPrefix?: string;
   /** Only extract entries this accepts (given the full entry name); the size limits still count the whole archive. */
@@ -241,8 +222,8 @@ export async function extractZip(opts: ExtractOptions): Promise<{ files: number;
   const totalBytes = entries.reduce((n, e) => n + e.size, 0);
   if (totalBytes > limits.maxTotalBytes) throw new Error("Archive is too large to extract");
 
-  await fsp.mkdir(opts.destination, { recursive: true });
-  const destRoot = await fsp.realpath(opts.destination);
+  if (typeof opts.destination === "string") await fsp.mkdir(opts.destination, { recursive: true });
+  const dest = typeof opts.destination === "string" ? new SafeDir(opts.destination) : opts.destination;
   let files = 0;
   let bytes = 0;
   const prefix = opts.stripPrefix ? opts.stripPrefix.replace(/\/+$/, "") + "/" : "";
@@ -257,15 +238,7 @@ export async function extractZip(opts: ExtractOptions): Promise<{ files: number;
       name = name.slice(prefix.length);
       if (!name) return;
     }
-    const target = resolveInside(destRoot, name);
-    if (name.endsWith("/")) {
-      await fsp.mkdir(target, { recursive: true });
-      return;
-    }
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    // Re-check the parent's real path in case an existing directory is a symlink.
-    const parentReal = await fsp.realpath(path.dirname(target));
-    resolveInside(destRoot, path.relative(destRoot, parentReal) || ".");
+    if (name.endsWith("/")) return dest.mkdir(name);
     const rs = await zip.openReadStreamPromise(entry);
     let written = 0;
     const guard = new Transform({
@@ -277,12 +250,14 @@ export async function extractZip(opts: ExtractOptions): Promise<{ files: number;
         done(null, chunk);
       },
     });
-    await pipeline(rs, guard, fs.createWriteStream(target, { flags: "w" }));
+    // Each file is written next to its place under a new name: nothing that already lies there is written through.
+    const out = await dest.write(name);
     try {
-      const mtime = entry.getLastModDate();
-      await fsp.utimes(target, mtime, mtime);
-    } catch {
-      /* ignore */
+      await pipeline(rs, guard, out.stream);
+      await out.finalize({ mtime: entry.getLastModDate() });
+    } catch (err) {
+      await out.abort();
+      throw err;
     }
     files++;
   });

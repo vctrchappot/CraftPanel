@@ -94,7 +94,7 @@ describe("monitoring", () => {
   const released: string[] = [];
   const session = (r: { headers: Record<string, unknown>; json: () => { csrfToken: string } }) => ({ cookie: String(r.headers["set-cookie"]).split(";")[0]!, csrf: r.json().csrfToken });
   const history = async (range: string) => {
-    const res = await app.inject({ method: "GET", url: `/api/servers/${id}/metrics?range=${range}`, headers: { cookie: viewer.cookie } });
+    const res = await app.inject({ method: "GET", url: `/api/servers/${id}/metrics?range=${range}`, headers: { cookie: viewer.cookie, "x-csrf-token": viewer.csrf } });
     return { status: res.statusCode, body: res.json() as MetricHistory };
   };
   const emit = (m: ServerMetrics) => ctx.agent.emit("metrics", id, m);
@@ -234,9 +234,9 @@ describe("monitoring", () => {
     now = t0 + MINUTE + 10_000;
     await ctx.monitoring.tick();
 
-    expect((await app.inject({ method: "GET", url: "/api/system/metrics?range=5y", headers: { cookie: viewer.cookie } })).statusCode).toBe(400);
+    expect((await app.inject({ method: "GET", url: "/api/system/metrics?range=5y", headers: { cookie: viewer.cookie, "x-csrf-token": viewer.csrf } })).statusCode).toBe(400);
 
-    const dayRes = await app.inject({ method: "GET", url: "/api/system/metrics?range=24h", headers: { cookie: viewer.cookie } });
+    const dayRes = await app.inject({ method: "GET", url: "/api/system/metrics?range=24h", headers: { cookie: viewer.cookie, "x-csrf-token": viewer.csrf } });
     expect(dayRes.statusCode).toBe(200);
     const day = dayRes.json() as SystemMetricsResponse;
     expect(day.host.range).toBe("24h");
@@ -257,7 +257,7 @@ describe("monitoring", () => {
     ]);
 
     // Restricted viewer sees host metrics but no servers outside their scope.
-    const limitedRes = await app.inject({ method: "GET", url: "/api/system/metrics?range=1h", headers: { cookie: limited.cookie } });
+    const limitedRes = await app.inject({ method: "GET", url: "/api/system/metrics?range=1h", headers: { cookie: limited.cookie, "x-csrf-token": limited.csrf } });
     expect(limitedRes.statusCode).toBe(200);
     const limitedBody = limitedRes.json() as SystemMetricsResponse;
     expect(limitedBody.host.range).toBe("1h");

@@ -1,5 +1,5 @@
 import type { WebSocket } from "ws";
-import { canSeeServer, type Access, type WsServerMessage } from "@craftpanel/shared";
+import { canAccess, canSeeServer, maskAddresses, type Access, type ConsoleLine, type WsServerMessage } from "@craftpanel/shared";
 
 export interface HubClient {
   socket: WebSocket;
@@ -56,7 +56,12 @@ export class Hub {
   /** Send only to clients subscribed to a server (console, metrics, players). */
   toSubscribers(serverId: string, msg: WsServerMessage) {
     const data = JSON.stringify(msg);
-    for (const c of this.clients) if (c.subscriptions.has(serverId) && c.socket.readyState === 1 && c.socket.bufferedAmount < 8 * 1024 * 1024) c.socket.send(data);
+    let masked: string | null = null;
+    for (const c of this.clients) {
+      if (!c.subscriptions.has(serverId) || c.socket.readyState !== 1 || c.socket.bufferedAmount >= 8 * 1024 * 1024) continue;
+      if (msg.type !== "console" || canAccess(c.access, "players.manage", serverId)) c.socket.send(data);
+      else c.socket.send((masked ??= JSON.stringify({ ...msg, lines: consoleFor(c.access, serverId, msg.lines) })));
+    }
   }
 
   /** Terminate all sockets belonging to a session (logout) or user (disabled). */
@@ -68,6 +73,11 @@ export class Hub {
       }
     }
   }
+}
+
+/** Console lines as this user may see them: players' IP addresses are for people who manage players. */
+export function consoleFor(access: Access, serverId: string, lines: ConsoleLine[]): ConsoleLine[] {
+  return canAccess(access, "players.manage", serverId) ? lines : lines.map((l) => ({ ...l, text: maskAddresses(l.text) }));
 }
 
 /** The server a message is about: an id, null for application-wide events, undefined for neither. */

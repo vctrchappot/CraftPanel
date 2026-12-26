@@ -1,11 +1,9 @@
-import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
-import { AppError, badRequest, conflict, findInstalledAddon, notFound, planPlayerAction, planWorldImport, SOFTWARE_INFO, softwareLabel, type AddonKind, type GameRuleInfo, type PlayerInspect, type PlayerProfile, type PlayerRosterEntry, type PlayerState, type PluginInfo, type WorldInfo } from "@craftpanel/shared";
+import { AppError, badRequest, conflict, findInstalledAddon, isSecretKey, notFound, planPlayerAction, planWorldImport, SOFTWARE_INFO, softwareLabel, type AddonKind, type GameRuleInfo, type PlayerInspect, type PlayerProfile, type PlayerRosterEntry, type PlayerState, type PluginInfo, type WorldInfo } from "@craftpanel/shared";
 import { PropertiesDocument, SETTINGS, SETTINGS_BY_KEY, parseJsonList, parseNbtFile, parseSnbt, isCompound, validateSetting, type BanEntry, type NbtCompound, type OpEntry, type WhitelistEntry } from "@craftpanel/config";
 import { and, desc, asc, eq, events, playerSessions, servers as serversTable, sql, type Database } from "@craftpanel/database";
-import { createZip, extractZip, listZip, readZipEntry } from "@craftpanel/backup";
-import { directorySize } from "@craftpanel/server-runtime";
+import { childOf, createZip, extractZip, listZip, readZipEntry, type SafePath } from "@craftpanel/backup";
 import {
   baseAddonFile,
   checkModrinthUpdates,
@@ -35,7 +33,7 @@ import type { ActivityService, Actor } from "./activity";
 import { INFO_PLUGIN_FILE, isInfoPlugin } from "./info-pack";
 import { cachedSkin } from "./skins";
 import { MAX_SESSION_MS, normalizeAdvancements, normalizeStats, readPlayerInspect, readPlayerState, summarizeActivity } from "./player-profile";
-import type { ServerRow, ServerService } from "./servers";
+import { SAVE_OFF, type ServerRow, type ServerService } from "./servers";
 
 /** UUID Minecraft assigns to players in offline mode (name-based v3). */
 export function offlineUuid(name: string): string {
@@ -82,6 +80,14 @@ export class GameService {
     const text = (await this.servers.sandbox(row).readTextIfExists("server.properties")) ?? "";
     const doc = PropertiesDocument.parse(text);
     return { raw: text, values: doc.toObject(), catalog: SETTINGS };
+  }
+
+  /** server.properties without passwords and keys (rcon.password, management-server-secret …), for everyone who may only look. */
+  async readPropertiesWithoutSecrets(row: ServerRow) {
+    const { values, catalog } = await this.readProperties(row);
+    const doc = new PropertiesDocument();
+    for (const [k, v] of Object.entries(values)) doc.set(k, isSecretKey(k) ? "" : v, { multiline: true });
+    return { raw: doc.serialize(), values: doc.toObject(), catalog };
   }
 
   async updateProperties(row: ServerRow, values: Record<string, string>, actor: Actor) {
@@ -135,7 +141,7 @@ export class GameService {
     for (const d of defs) {
       let value: string | null = null;
       if (live) {
-        const m = await this.servers.agent.query(row.id, `gamerule ${d.name}`, /(?:currently set to|is set to|is currently)[:\s]+(\S+)\s*$|Incorrect argument for command|Unknown or incomplete command/i, {
+        const m = await this.servers.agent.query(row.id, `gamerule ${d.name}`, /^Game ?rule .{0,120}?(?:currently set to|is set to|is currently)[:\s]+(\S+)$|^Incorrect argument for command|^Unknown or incomplete command/i, {
           timeoutMs: 2000,
         });
         value = m?.[1] ? m[1].replace(/[."]$/, "") : null;
@@ -153,7 +159,7 @@ export class GameService {
     if (!def) throw badRequest(`Game rule ${name} does not exist in Minecraft ${row.mcVersion}`);
     if (def.type === "boolean" && value !== "true" && value !== "false") throw badRequest("Value must be true or false");
     if (def.type === "integer" && !/^-?\d+$/.test(value)) throw badRequest("Value must be a whole number");
-    const m = await this.servers.agent.query(row.id, `gamerule ${name} ${value}`, /is now set to|now set to|Incorrect argument|Invalid|Unknown/i, { timeoutMs: 3000 });
+    const m = await this.servers.agent.query(row.id, `gamerule ${name} ${value}`, /^Game ?rule .*now set to|^Incorrect argument|^Invalid|^Unknown/i, { timeoutMs: 3000 });
     if (!m || /Incorrect|Invalid|Unknown/i.test(m[0])) throw badRequest(`The server rejected the change${m ? `: ${m[0]}` : ""}`);
     await this.activity.audit(actor, "gamerule.set", row.id, { name, value });
     await this.activity.event(row.id, "gamerule.set", `Game rule ${name} set to ${value}`, { actor });
@@ -249,13 +255,8 @@ export class GameService {
     // Where Minecraft keeps per-player files: next to level.dat up to 1.21.x, under players/ in newer versions.
     const find = async (rels: string[]) => {
       for (const rel of rels) {
-        try {
-          const abs = await sb.resolve(rel);
-          const st = await fsp.stat(abs);
-          if (st.isFile() && st.size <= PLAYER_FILE_LIMIT) return { abs, mtime: st.mtimeMs };
-        } catch {
-          /* not there */
-        }
+        const st = await sb.stat(rel).catch(() => null);
+        if (st?.isFile() && st.size <= PLAYER_FILE_LIMIT) return { rel, mtime: st.mtimeMs };
       }
       return null;
     };
@@ -265,10 +266,10 @@ export class GameService {
       find([...at("advancements", "json"), ...at("players/advancements", "json")]),
       find([...at("playerdata", "dat"), ...at("players/data", "dat")]),
     ]);
-    const json = async (f: { abs: string } | null) => {
+    const json = async (f: { rel: string } | null) => {
       if (!f) return null;
       try {
-        return JSON.parse((await this.servers.readServerFile(row, f.abs)).toString("utf8")) as unknown;
+        return JSON.parse((await sb.readFile(f.rel, PLAYER_FILE_LIMIT)).toString("utf8")) as unknown;
       } catch {
         return null;
       }
@@ -277,7 +278,7 @@ export class GameService {
     let stateSource: PlayerProfile["stateSource"] = null;
     if (dataFile) {
       try {
-        state = readPlayerState(parseNbtFile(await this.servers.readServerFile(row, dataFile.abs)));
+        state = readPlayerState(parseNbtFile(await sb.readFile(dataFile.rel, PLAYER_FILE_LIMIT)));
         stateSource = "file";
       } catch {
         /* a file written mid-save or in a format we don't know: show the rest */
@@ -371,14 +372,14 @@ export class GameService {
     const file = await this.playerDataFile(row, name);
     if (!file) throw notFound("Saved data for this player");
     try {
-      return readPlayerInspect(parseNbtFile(await this.servers.readServerFile(row, file.abs)), "file", file.mtime);
+      return readPlayerInspect(parseNbtFile(await this.servers.sandbox(row).readFile(file.rel, PLAYER_FILE_LIMIT)), "file", file.mtime);
     } catch {
       throw conflict("The player's file could not be read", "Minecraft may be writing it right now. Try again in a moment.");
     }
   }
 
   /** The saved player file (`playerdata/<uuid>.dat`, or `players/data` in newer versions) of a player this server knows. */
-  private async playerDataFile(row: ServerRow, name: string): Promise<{ abs: string; mtime: number } | null> {
+  private async playerDataFile(row: ServerRow, name: string): Promise<{ rel: string; mtime: number } | null> {
     const sb = this.servers.sandbox(row);
     const lower = name.toLowerCase();
     const same = (e: { name?: string }) => e.name?.toLowerCase() === lower;
@@ -393,13 +394,8 @@ export class GameService {
     const uuid = [...sessions].reverse().find((x) => x.uuid)?.uuid ?? whitelist.find(same)?.uuid ?? ops.find(same)?.uuid ?? bans.find(same)?.uuid ?? (props.get("online-mode") === "false" ? offlineUuid(name) : null);
     if (!uuid || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(uuid)) return null;
     for (const rel of [`${level}/playerdata/${uuid.toLowerCase()}.dat`, `${level}/players/data/${uuid.toLowerCase()}.dat`]) {
-      try {
-        const abs = await sb.resolve(rel);
-        const st = await fsp.stat(abs);
-        if (st.isFile() && st.size <= PLAYER_FILE_LIMIT) return { abs, mtime: st.mtimeMs };
-      } catch {
-        /* not there */
-      }
+      const st = await sb.stat(rel).catch(() => null);
+      if (st?.isFile() && st.size <= PLAYER_FILE_LIMIT) return { rel, mtime: st.mtimeMs };
     }
     return null;
   }
@@ -515,16 +511,12 @@ export class GameService {
   async worlds(row: ServerRow): Promise<WorldInfo[]> {
     this.requireGameServer(row);
     const active = await this.levelName(row);
-    const entries = await fsp.readdir(row.directory, { withFileTypes: true });
+    const sb = this.servers.sandbox(row);
     const candidates: { name: string; mtime: number }[] = [];
-    for (const e of entries) {
-      if (!e.isDirectory()) continue;
-      try {
-        const st = await fsp.stat(path.join(row.directory, e.name, "level.dat"));
-        candidates.push({ name: e.name, mtime: st.mtimeMs });
-      } catch {
-        /* not a world */
-      }
+    for (const e of await sb.entries("")) {
+      if (!e.dir) continue;
+      const st = await sb.stat(`${e.name}/level.dat`).catch(() => null);
+      if (st) candidates.push({ name: e.name, mtime: st.mtimeMs });
     }
     const names = new Set(candidates.map((c) => c.name));
     const out: WorldInfo[] = [];
@@ -534,13 +526,13 @@ export class GameService {
       const dims = ["overworld"];
       // Up to 1.21: DIM-1/DIM1 (or Paper's world_nether…); from 26.1: dimensions/minecraft/<name>.
       for (const [dir, label] of [["DIM-1", "nether"], ["DIM1", "the_end"], ["dimensions/minecraft/the_nether", "nether"], ["dimensions/minecraft/the_end", "the_end"]] as const) {
-        if (await exists(path.join(row.directory, c.name, dir))) dims.push(label);
+        if (await sb.exists(`${c.name}/${dir}`)) dims.push(label);
       }
-      let size = await directorySize(path.join(row.directory, c.name));
+      let size = await this.worldSize(row, c.name);
       for (const suffix of ["_nether", "_the_end"]) {
         if (names.has(c.name + suffix)) {
           dims.push(suffix.slice(1));
-          size += await directorySize(path.join(row.directory, c.name + suffix));
+          size += await this.worldSize(row, c.name + suffix);
         }
       }
       out.push({ name: c.name, active: c.name === active, size, modifiedAt: c.mtime, dimensions: [...new Set(dims)] });
@@ -550,10 +542,23 @@ export class GameService {
     return out.sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
   }
 
+  private worldSizes = new Map<string, { at: number; bytes: Promise<number> }>();
+
+  /** Counting a big world's files takes a while; the figure is kept for half a minute. */
+  private worldSize(row: ServerRow, folder: string): Promise<number> {
+    const key = `${row.id}/${folder}`;
+    const hit = this.worldSizes.get(key);
+    if (hit && Date.now() - hit.at < 30_000) return hit.bytes;
+    for (const [k, v] of this.worldSizes) if (Date.now() - v.at >= 30_000) this.worldSizes.delete(k);
+    const bytes = this.servers.sandbox(row).size(folder);
+    this.worldSizes.set(key, { at: Date.now(), bytes });
+    return bytes;
+  }
+
   async selectWorld(row: ServerRow, name: string, opts: { seed?: string; levelType?: string }, actor: Actor) {
     this.requireGameServer(row);
     const sb = this.servers.sandbox(row);
-    await sb.resolve(name); // validates containment
+    await sb.stat(name).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") throw err; }); // may be new, but not outside or a link
     const doc = PropertiesDocument.parse((await sb.readTextIfExists("server.properties")) ?? "");
     doc.set("level-name", name);
     if (opts.seed !== undefined) doc.set("level-seed", opts.seed);
@@ -597,14 +602,14 @@ export class GameService {
     try {
       if (live) {
         // Like backups: no autosave while the archive is written, so files stay consistent and readable.
-        await this.servers.agent.query(row.id, "save-off", /Automatic saving is now disabled|Saving is already turned off/i, { timeoutMs: 10000 });
+        await this.servers.agent.query(row.id, "save-off", SAVE_OFF, { timeoutMs: 10000 });
         await this.servers.agent.query(row.id, "save-all flush", /^Saved the (game|world)/i, { timeoutMs: 60000, swallow: /^Saving/i });
       }
       const folders = new Set(this.worldFolders(name));
       for (const folder of folders) await this.servers.shareFiles(row, folder);
       const out = path.join(this.config.layout.tmp, `world-${crypto.randomUUID()}.zip`);
       await createZip({
-        sourceDir: row.directory,
+        sourceDir: sb,
         destination: out,
         exclude: (rel) => !folders.has(rel.split("/")[0]) || /(^|\/)session\.lock$/.test(rel),
       });
@@ -631,7 +636,8 @@ export class GameService {
     try {
       for (const f of folders) {
         created.push(name + f.suffix);
-        await extractZip({ file: zipFile, destination: await sb.resolve(name + f.suffix), stripPrefix: f.source || undefined });
+        await sb.mkdir(name + f.suffix);
+        await extractZip({ file: zipFile, destination: sb.sub(name + f.suffix), stripPrefix: f.source || undefined });
         if (await sb.exists(path.posix.join(name + f.suffix, "__MACOSX"))) await sb.remove(path.posix.join(name + f.suffix, "__MACOSX")); // macOS Finder's resource forks
       }
     } catch (err) {
@@ -648,8 +654,8 @@ export class GameService {
 
   // Plugins (Paper, Purpur) and mods (Fabric, NeoForge) share these routes; the server's software decides which.
 
-  private pluginsDir(row: ServerRow) {
-    return path.join(row.directory, SOFTWARE_INFO[row.software].addons ?? "plugins");
+  private pluginsDir(row: ServerRow): SafePath {
+    return { dir: this.servers.sandbox(row), rel: SOFTWARE_INFO[row.software].addons ?? "plugins" };
   }
 
   private requireAddons(row: ServerRow): AddonKind {
@@ -683,8 +689,8 @@ export class GameService {
     const present = new Set(list.map((p) => baseAddonFile(p.file)));
     for (const stale of new Set([...Object.keys(hangar), ...Object.keys(modrinth)].filter((f) => !present.has(f)))) {
       // Re-check on disk: an install may have finished since the listing was taken.
-      const dir = this.pluginsDir(row);
-      if ((await exists(path.join(dir, stale))) || (await exists(path.join(dir, `${stale}.disabled`)))) continue;
+      const at = childOf(this.pluginsDir(row), stale);
+      if ((await at.dir.exists(at.rel)) || (await at.dir.exists(`${at.rel}.disabled`))) continue;
       delete hangar[stale];
       delete modrinth[stale];
       await Promise.all([this.forgetHangar(row, stale), this.forgetModrinth(row, stale)]).catch(() => undefined);
@@ -707,18 +713,19 @@ export class GameService {
     this.safePluginFile(file);
     const dir = this.pluginsDir(row);
     const base = baseAddonFile(file);
-    const from = path.join(dir, file);
-    const to = path.join(dir, enabled ? base : `${base}.disabled`);
-    if (from === to) return;
-    if (!(await exists(from))) throw notFound(this.addonLabel(row));
-    if (await exists(to)) throw conflict(`${path.basename(to)} already exists`, "Remove the duplicate file first.");
+    const wanted = enabled ? base : `${base}.disabled`;
+    if (file === wanted) return;
+    const from = childOf(dir, file);
+    const to = childOf(dir, wanted);
+    if (!(await dir.dir.exists(from.rel))) throw notFound(this.addonLabel(row));
+    if (await dir.dir.exists(to.rel)) throw conflict(`${wanted} already exists`, "Remove the duplicate file first.");
     if (enabled) {
       const loader = this.loader(row);
       const [candidate, existing] = await Promise.all([inspectAddonJar(from, kind, loader), listAddonMetas(dir, kind, loader)]);
       const dup = findDuplicateAddon(candidate, existing.filter((p) => p.enabled), kind, loader, file);
       if (dup) throw conflict(`${dup.name ?? base} is already enabled (${dup.file})`, "Disable or remove the other copy first.");
     }
-    await this.jarOp(row, file, () => fsp.rename(from, to));
+    await this.jarOp(row, file, () => dir.dir.move(from.rel, to.rel));
     // Disabling/enabling CraftPanel's own info plugin is remembered, so it isn't reinstalled on the next start.
     if (base === INFO_PLUGIN_FILE) await this.servers.update(row.id, { infoCommand: enabled }, actor);
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
@@ -741,8 +748,9 @@ export class GameService {
   async removePlugin(row: ServerRow, file: string, actor: Actor) {
     this.requireAddons(row);
     this.safePluginFile(file);
-    const isOwnInfoPlugin = baseAddonFile(file) === INFO_PLUGIN_FILE && (await isInfoPlugin(path.join(this.pluginsDir(row), file)));
-    await this.jarOp(row, file, () => fsp.rm(path.join(this.pluginsDir(row), file)));
+    const at = childOf(this.pluginsDir(row), file);
+    const isOwnInfoPlugin = baseAddonFile(file) === INFO_PLUGIN_FILE && (await isInfoPlugin(at));
+    await this.jarOp(row, file, () => at.dir.rm(at.rel));
     await Promise.all([this.forgetHangar(row, file), this.forgetModrinth(row, file)]);
     if (isOwnInfoPlugin) await this.servers.update(row.id, { infoCommand: false }, actor);
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
@@ -767,15 +775,13 @@ export class GameService {
       if (!meta) throw badRequest("This jar is not a Bukkit/Paper plugin (no plugin.yml or paper-plugin.yml)");
     }
     const dir = this.pluginsDir(row);
-    await fsp.mkdir(dir, { recursive: true });
     const [candidate, existing] = await Promise.all([inspectAddonJar(tmpFile, kind, loader).then((c) => ({ ...c, file: name })), listAddonMetas(dir, kind, loader)]);
     const dup = findDuplicateAddon(candidate, existing, kind, loader);
     if (dup) {
       if (dup.file.toLowerCase() === name.toLowerCase()) throw conflict(`${name} is already installed`);
       throw conflict(`${dup.name ?? candidate.name ?? name} is already installed (${dup.file})`, "Remove or update the existing file first instead of installing a second copy.");
     }
-    const dest = path.join(dir, name);
-    await fsp.copyFile(tmpFile, dest);
+    await dir.dir.copyIn(tmpFile, childOf(dir, name).rel);
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
     await this.activity.event(row.id, "plugin.installed", `${this.addonLabel(row)} ${name} uploaded`, { actor, level: "warn" });
     await this.activity.audit(actor, "plugin.upload", row.id, { file: name });
@@ -872,13 +878,19 @@ export class GameService {
     return compatibleModrinthVersions(projectId, this.gameVersion(row), this.requireAddons(row), this.loader(row));
   }
 
-  private modrinthIndexFile(row: ServerRow) {
-    return path.join(this.pluginsDir(row), MODRINTH_INDEX);
+  /** The small files next to the jars that say where they came from. */
+  private async readIndex(row: ServerRow, name: string) {
+    const at = childOf(this.pluginsDir(row), name);
+    return JSON.parse((await at.dir.readFile(at.rel, 1024 * 1024)).toString("utf8")) as Record<string, { project?: unknown; versionId?: unknown }>;
+  }
+  private writeIndex(row: ServerRow, name: string, index: object) {
+    const at = childOf(this.pluginsDir(row), name);
+    return at.dir.writeFile(at.rel, JSON.stringify(index, null, 2));
   }
 
   private async modrinthIndex(row: ServerRow): Promise<Record<string, { project: string; versionId: string }>> {
     try {
-      const raw = JSON.parse(await fsp.readFile(this.modrinthIndexFile(row), "utf8")) as Record<string, { project?: unknown; versionId?: unknown }>;
+      const raw = await this.readIndex(row, MODRINTH_INDEX);
       const out: Record<string, { project: string; versionId: string }> = {};
       for (const [file, e] of Object.entries(raw)) {
         if (typeof e?.project === "string" && MODRINTH_ID.test(e.project) && typeof e.versionId === "string" && MODRINTH_ID.test(e.versionId)) {
@@ -894,7 +906,7 @@ export class GameService {
   private async rememberModrinth(row: ServerRow, file: string, project: string, versionId: string) {
     const index = await this.modrinthIndex(row);
     index[baseAddonFile(file)] = { project, versionId };
-    await fsp.writeFile(this.modrinthIndexFile(row), JSON.stringify(index, null, 2));
+    await this.writeIndex(row, MODRINTH_INDEX, index);
   }
 
   private async forgetModrinth(row: ServerRow, file: string) {
@@ -902,7 +914,7 @@ export class GameService {
     const key = baseAddonFile(file);
     if (!(key in index)) return;
     delete index[key];
-    await fsp.writeFile(this.modrinthIndexFile(row), JSON.stringify(index, null, 2));
+    await this.writeIndex(row, MODRINTH_INDEX, index);
   }
 
   // Hangar (PaperMC's repository): plugin servers only. Hangar can't look files up by hash, so
@@ -913,13 +925,9 @@ export class GameService {
     if (SOFTWARE_INFO[row.software].proxy) throw conflict("CraftPanel installs Velocity plugins from Modrinth; Hangar is supported for Paper plugins only.");
   }
 
-  private hangarIndexFile(row: ServerRow) {
-    return path.join(this.pluginsDir(row), HANGAR_INDEX);
-  }
-
   private async hangarIndex(row: ServerRow): Promise<Record<string, { project: string; versionId: string }>> {
     try {
-      const raw = JSON.parse(await fsp.readFile(this.hangarIndexFile(row), "utf8")) as Record<string, { project?: unknown; versionId?: unknown }>;
+      const raw = await this.readIndex(row, HANGAR_INDEX);
       const out: Record<string, { project: string; versionId: string }> = {};
       for (const [file, e] of Object.entries(raw)) if (typeof e?.project === "string" && HANGAR_SLUG.test(e.project) && typeof e.versionId === "string" && HANGAR_VERSION_ID.test(e.versionId)) out[file] = { project: e.project, versionId: e.versionId };
       return out;
@@ -931,7 +939,7 @@ export class GameService {
   private async rememberHangar(row: ServerRow, file: string, project: string, versionId: string) {
     const index = await this.hangarIndex(row);
     index[baseAddonFile(file)] = { project, versionId };
-    await fsp.writeFile(this.hangarIndexFile(row), JSON.stringify(index, null, 2));
+    await this.writeIndex(row, HANGAR_INDEX, index);
   }
 
   private async forgetHangar(row: ServerRow, file: string) {
@@ -939,7 +947,7 @@ export class GameService {
     const key = baseAddonFile(file);
     if (!(key in index)) return;
     delete index[key];
-    await fsp.writeFile(this.hangarIndexFile(row), JSON.stringify(index, null, 2));
+    await this.writeIndex(row, HANGAR_INDEX, index);
   }
 
   async searchHangar(row: ServerRow, query: string, offset: number) {
@@ -1025,19 +1033,18 @@ export class GameService {
     if (source === "hangar" && !known) throw badRequest(`${file} was not installed from Hangar`);
     // Move the old jar aside first: if the running server has it locked, nothing is downloaded and
     // no second copy is left behind; if the install fails, it is put back.
-    const current = path.join(dir, file);
-    const aside = path.join(dir, `.${file}.${crypto.randomUUID()}.replacing`);
-    await this.jarOp(row, file, () => fsp.rename(current, aside));
+    const at = path.posix.join(dir.rel, `.${file}.${crypto.randomUUID()}.replacing`);
+    await this.jarOp(row, file, () => dir.dir.move(path.posix.join(dir.rel, file), at));
     let res: { file: string; projectId?: string };
     try {
       res = source === "hangar" ? await installHangarVersion(versionId, dir, { replaceFile: file }) : await installModrinthVersion(versionId, dir, { kind, loader, replaceFile: file });
     } catch (err) {
-      await fsp.rename(aside, current).catch(() => {});
+      await dir.dir.move(at, path.posix.join(dir.rel, file)).catch(() => {});
       if (err instanceof DuplicateAddonError) throw conflict(err.message);
       if (source === "hangar") throw badRequest((err as Error).message);
       throw err;
     }
-    await fsp.rm(aside, { force: true });
+    await dir.dir.rm(at, { force: true });
     if (source === "hangar") {
       if (res.file !== baseAddonFile(file)) await this.forgetHangar(row, file);
       await this.rememberHangar(row, res.file, known!.project, versionId);
@@ -1051,15 +1058,6 @@ export class GameService {
     if (this.servers.agent.isRunning(row.id)) this.servers.restartRequired.add(row.id);
     await this.activity.event(row.id, "plugin.updated", `${this.addonLabel(row)} ${file} updated to ${res.file}`, { actor });
     await this.activity.audit(actor, "plugin.update", row.id, { file, versionId });
-  }
-}
-
-async function exists(p: string) {
-  try {
-    await fsp.access(p);
-    return true;
-  } catch {
-    return false;
   }
 }
 

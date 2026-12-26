@@ -4,9 +4,27 @@
  */
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
-let csrfToken: string | null = null;
+/**
+ * The session's token. The cookie alone doesn't sign anyone in, because browsers also send it to other ports of the same
+ * host (a plugin's web server, for example); local storage belongs to this origin only.
+ */
+const TOKEN_KEY = "cp-session";
+let memoryToken: string | null = null;
 export function setCsrfToken(t: string | null) {
-  csrfToken = t;
+  memoryToken = t;
+  try {
+    if (t) localStorage.setItem(TOKEN_KEY, t);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Storage is blocked: the token lives until the page is reloaded.
+  }
+}
+export function sessionToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? memoryToken;
+  } catch {
+    return memoryToken;
+  }
 }
 
 export class ApiError extends Error {
@@ -25,7 +43,8 @@ type Json = Record<string, unknown> | unknown[];
 
 async function request<T>(method: string, path: string, body?: Json | FormData, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {};
-  if (csrfToken && method !== "GET") headers["x-csrf-token"] = csrfToken;
+  const token = sessionToken();
+  if (token) headers["x-csrf-token"] = token;
   let payload: BodyInit | undefined;
   if (body instanceof FormData) payload = body;
   else if (body !== undefined || (method !== "GET" && method !== "DELETE")) {
@@ -63,7 +82,8 @@ export function uploadForm<T>(path: string, data: FormData, onProgress?: (pct: n
     const xhr = new XMLHttpRequest();
     xhr.open("POST", API_BASE + path);
     xhr.withCredentials = true;
-    if (csrfToken) xhr.setRequestHeader("x-csrf-token", csrfToken);
+    const token = sessionToken();
+    if (token) xhr.setRequestHeader("x-csrf-token", token);
     for (const [name, value] of Object.entries(headers)) xhr.setRequestHeader(name, value);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100));
     xhr.onload = () => {
@@ -84,9 +104,10 @@ export function uploadForm<T>(path: string, data: FormData, onProgress?: (pct: n
 }
 
 /** Trigger a browser download for an authenticated GET endpoint. */
-export function downloadUrl(path: string) {
+export async function downloadUrl(path: string) {
+  const { url } = await api.post<{ url: string }>("/api/auth/download", { path });
   const a = document.createElement("a");
-  a.href = API_BASE + path;
+  a.href = API_BASE + url;
   a.rel = "noopener";
   document.body.appendChild(a);
   a.click();

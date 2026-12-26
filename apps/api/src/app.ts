@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isIP } from "node:net";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
@@ -10,8 +10,8 @@ import websocket from "@fastify/websocket";
 import fastifyStatic from "@fastify/static";
 import { AppError } from "@craftpanel/shared";
 import { PathError } from "@craftpanel/backup";
-import { isClientAllowed, isPrivateAddress, normalizeIp } from "@craftpanel/network";
-import { SESSION_COOKIE, safeEqual } from "./auth/sessions";
+import { isClientAllowed, isLoopback, isPrivateAddress, normalizeIp } from "@craftpanel/network";
+import { SESSION_COOKIE, provesSession, safeEqual } from "./auth/sessions";
 import type { AppContext } from "./context";
 import { authRoutes } from "./routes/auth";
 import { serverRoutes } from "./routes/servers";
@@ -26,7 +26,22 @@ import { playerActionRoutes } from "./routes/player-actions";
 import { isHostPeer, isRequestOriginAllowed, isSecureRequest, isTrustedProxy } from "./deployment";
 
 const UNSAFE = new Set(["POST", "PUT", "PATCH", "DELETE"]);
-const CSRF_EXEMPT = new Set(["/api/auth/login", "/api/auth/setup"]);
+/** Signing in; the answer is what carries the token. */
+const CSRF_EXEMPT = new Set(["/api/auth/login", "/api/auth/login/2fa", "/api/auth/setup"]);
+
+/** The path the router decided on. The raw URL can spell the same route differently (`/%61pi/…`), so no rule may look at that. */
+const routePath = (req: FastifyRequest) => req.routeOptions.url ?? req.url.split("?")[0]!;
+
+/** One counter per client: a program on this computer has all of 127.0.0.0/8, an IPv6 device a whole /64. */
+export function rateLimitKey(address: string): string {
+  const ip = normalizeIp(address);
+  if (isLoopback(ip)) return "loopback";
+  if (isIP(ip) !== 6) return ip;
+  const [head, tail] = ip.split("%")[0]!.split("::");
+  const groups = head ? head.split(":") : [];
+  if (tail !== undefined) while (groups.length < 8 - (tail ? tail.split(":").length : 0)) groups.push("0");
+  return groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":");
+}
 
 export interface BuildOptions {
   logger?: boolean | object;
@@ -53,7 +68,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   // the dashboard files and WebSocket upgrades. The host itself is always allowed.
   const deniedLogged = new Map<string, number>();
   app.addHook("onRequest", async (req, reply) => {
-    const route = req.url.split("?")[0];
+    const route = routePath(req);
     if (ctx.setup.activating && !["/api/auth/restore/status", "/api/health", "/api/control/shutdown"].includes(route))
       throw new AppError(503, "restoring", "CraftPanel is activating a restored backup. Try again shortly.");
     // Installers must be able to check/stop the internal listener, including behind HTTPS.
@@ -84,32 +99,32 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
   await app.register(cookie);
   // Development only (dashboard on another port). The plugin allows just GET/HEAD/POST unless told otherwise.
   if (ctx.config.corsOrigins.length) await app.register(cors, { origin: ctx.config.corsOrigins, credentials: true, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] });
-  await app.register(rateLimit, { max: 600, timeWindow: "1 minute" });
+  await app.register(rateLimit, { max: 600, timeWindow: "1 minute", keyGenerator: (req) => rateLimitKey(req.ip) });
   await app.register(multipart);
   await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
 
   app.decorateRequest("user", null);
+  app.decorateRequest("cookieOnly", false);
 
   app.addHook("onRequest", async (req, reply) => {
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("X-Frame-Options", "DENY");
     reply.header("Referrer-Policy", "same-origin");
-    if (!req.url.startsWith("/api/")) return;
+    const route = routePath(req);
+    if (!route.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
-    if (!ctx.setup.activating) req.user = await ctx.sessions.resolve(req.cookies[SESSION_COOKIE], { ip: req.ip });
+    // Defense in depth: reject cross-site requests by Origin, then require the session's token.
+    if (route === "/api/ws" && !isRequestOriginAllowed(req, ctx.config)) throw new AppError(403, "bad_origin", "WebSocket origin rejected");
+    if (UNSAFE.has(req.method) && !isRequestOriginAllowed(req, ctx.config)) throw new AppError(403, "bad_origin", "Cross-origin request rejected");
 
-    if (req.url.split("?")[0] === "/api/ws" && !isRequestOriginAllowed(req, ctx.config))
-      throw new AppError(403, "bad_origin", "WebSocket origin rejected");
-
-    if (UNSAFE.has(req.method)) {
-      // Defense in depth: reject cross-site requests by Origin, then require the CSRF token.
-      if (!isRequestOriginAllowed(req, ctx.config)) throw new AppError(403, "bad_origin", "Cross-origin request rejected");
-      const path = req.url.split("?")[0];
-      if (!CSRF_EXEMPT.has(path) && req.user) {
-        const token = req.headers["x-csrf-token"];
-        if (typeof token !== "string" || !safeEqual(token, req.user.csrfToken)) throw new AppError(403, "csrf", "Invalid or missing CSRF token. Reload the page.");
-      }
-    }
+    if (ctx.setup.activating) return;
+    const session = await ctx.sessions.resolve(req.cookies[SESSION_COOKIE], { ip: req.ip });
+    if (!session) return;
+    // Browsers send cookies to every port of a host, also to a web server that a Minecraft plugin runs there. The cookie
+    // alone therefore never signs anyone in: requests also carry the session's token, which only this origin can read.
+    if (provesSession(session, req) || (req.method === "GET" && req.routeOptions.config.cookieIsEnough)) req.user = session;
+    else if (UNSAFE.has(req.method) && !CSRF_EXEMPT.has(route)) throw new AppError(403, "csrf", "Invalid or missing CSRF token. Reload the page.");
+    else req.cookieOnly = true;
   });
 
   app.setErrorHandler((err: Error, req, reply) => {
@@ -136,7 +151,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     const status = (err as { statusCode?: number }).statusCode;
     if (status && status < 500) return reply.code(status).send({ error: { code: (err as { code?: string }).code ?? "bad_request", message: err.message } });
     req.log.error(err);
-    return reply.code(500).send({ error: { code: "internal", message: err.message || "Internal error" } });
+    return reply.code(500).send({ error: { code: "internal", message: (req.user && err.message) || "Internal error" } });
   });
 
   await app.register(async (api) => {

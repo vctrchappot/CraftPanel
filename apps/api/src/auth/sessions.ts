@@ -21,6 +21,29 @@ export const MAX_SESSIONS_PER_USER = 20;
 /** Sessions are keyed by the token's SHA-256; the dashboard sees only this prefix. */
 export const publicSessionId = (sessionId: string) => sessionId.slice(0, 16);
 
+const DOWNLOAD_TTL_MS = 5 * 60_000;
+const sign = (s: SessionUser, text: string) => crypto.createHmac("sha256", s.csrfToken).update(text).digest("base64url");
+
+/** A link the browser can open itself (downloads can't carry headers): good for this URL and session for a few minutes. */
+export function downloadLink(session: SessionUser, url: string, now = Date.now()): string {
+  const signed = `${url}${url.includes("?") ? "&" : "?"}ticket=${now + DOWNLOAD_TTL_MS}`;
+  return `${signed}.${sign(session, signed)}`;
+}
+
+/**
+ * Whether a request also knows the session's token, not just its cookie: in the X-CSRF-Token header, as the second
+ * WebSocket protocol (browsers can't set headers there), or as a signed download link.
+ */
+export function provesSession(session: SessionUser, req: { method: string; url: string; headers: NodeJS.Dict<string | string[]> }): boolean {
+  const header = req.headers["x-csrf-token"];
+  if (typeof header === "string") return safeEqual(header, session.csrfToken);
+  if (req.method !== "GET") return false;
+  const protocol = req.headers["sec-websocket-protocol"];
+  if (typeof protocol === "string") return safeEqual(protocol.split(",")[1]?.trim() ?? "", session.csrfToken);
+  const link = /^(.*[?&]ticket=(\d{1,16}))\.([\w-]{43})$/.exec(req.url);
+  return !!link && Number(link[2]) > Date.now() && safeEqual(link[3]!, sign(session, link[1]!));
+}
+
 export class SessionStore {
   private lastTouch = new Map<string, number>();
   constructor(
@@ -86,8 +109,14 @@ export class SessionStore {
       sessionId,
       csrfToken,
       twoFactorEnabled,
-      twoFactorSetupRequired: !twoFactorEnabled && (await this.twoFactorRoles()).includes(u.role),
+      twoFactorSetupRequired: !twoFactorEnabled && (await this.requiresTwoFactor([u.role, ...grants.map((g) => g.role as Role)])),
     };
+  }
+
+  /** Whether one of these roles, everywhere or on a single server, has to use two-factor sign-in. */
+  async requiresTwoFactor(roles: Role[]): Promise<boolean> {
+    const required = await this.twoFactorRoles();
+    return roles.some((r) => required.includes(r));
   }
 
   /** Signed-in devices of a user, newest activity first. */

@@ -2,7 +2,9 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -17,6 +19,7 @@ import {
   gameruleUpdateSchema,
   ipBanSchema,
   levelNameSchema,
+  maskAddresses,
   METRIC_RANGES,
   notFound,
   PERFORMANCE_PRESETS,
@@ -38,10 +41,11 @@ import {
   type MetricRange,
 } from "@craftpanel/shared";
 import { eq, servers as serversTable } from "@craftpanel/database";
-import { detectHost, directorySize, freeDiskSpace } from "@craftpanel/server-runtime";
+import { detectHost, freeDiskSpace } from "@craftpanel/server-runtime";
 import { classifyAdapter, diagnoseWan, formatAddress, lanAddresses, fetchPublicIp, isCgnatIPv4, isPrivateIPv4 } from "@craftpanel/network";
 import { getProvider, listModpackVersions, searchModpacks } from "@craftpanel/minecraft-providers";
 import { actorOf, canSee, noContent, requirePermission, type AppContext } from "../context";
+import { consoleFor } from "../hub";
 import { parse } from "../validate";
 import { isDowngrade, previewSwitch } from "../services/software-switch";
 
@@ -74,7 +78,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   // The icon players see next to the server in Minecraft's multiplayer list (`server-icon.png`, 64×64).
-  app.get<IdParams>("/api/servers/:id/icon", async (req, reply) => {
+  app.get<IdParams>("/api/servers/:id/icon", { config: { cookieIsEnough: true } }, async (req, reply) => {
     requirePermission(req, "server.view");
     const icon = await servers.openIcon(await row(req.params.id));
     return reply.header("content-type", "image/png").header("content-length", icon.size).header("cache-control", "private, max-age=86400").send(icon.stream);
@@ -125,8 +129,9 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.post("/api/servers", async (req) => {
-    requirePermission(req, "server.create");
+    const me = requirePermission(req, "server.create");
     const input = parse(createServerSchema, req.body);
+    if (input.javaPath) await servers.checkJavaPath(input.javaPath, { allowOther: canAccess(me, "app.configure") });
     const created = await servers.create(input, actorOf(req));
     return servers.detail(created);
   });
@@ -162,8 +167,9 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.patch<IdParams>("/api/servers/:id", async (req) => {
-    requirePermission(req, "server.configure");
+    const me = requirePermission(req, "server.configure");
     const patch = parse(updateServerSchema, req.body);
+    if (patch.javaPath && patch.javaPath !== (await row(req.params.id)).javaPath) await servers.checkJavaPath(patch.javaPath, { allowOther: canAccess(me, "app.configure") });
     return servers.detail(await servers.update(req.params.id, patch, actorOf(req)));
   });
 
@@ -224,16 +230,18 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   });
 
   app.get<IdParams & { Querystring: { limit?: string } }>("/api/servers/:id/console", async (req) => {
-    requirePermission(req, "console.read");
+    const me = requirePermission(req, "console.read");
     await row(req.params.id);
-    return servers.agent.history(req.params.id, Math.min(Number(req.query.limit ?? 1000), 2000));
+    return consoleFor(me, req.params.id, servers.agent.history(req.params.id, Math.min(Number(req.query.limit ?? 1000), 2000)));
   });
 
   app.get<IdParams>("/api/servers/:id/logs/latest", async (req, reply) => {
-    requirePermission(req, "console.read");
+    const me = requirePermission(req, "console.read");
     const r = await row(req.params.id);
     const { stream, size } = await servers.sandbox(r).openRead("logs/latest.log");
-    return reply.header("Content-Type", "text/plain; charset=utf-8").header("Content-Length", size).header("Content-Disposition", `attachment; filename="${r.name.replace(/[^A-Za-z0-9_-]/g, "_")}-latest.log"`).send(stream);
+    reply.header("Content-Type", "text/plain; charset=utf-8");
+    if (canAccess(me, "players.manage", r.id)) reply.header("Content-Length", size);
+    return reply.header("Content-Disposition", `attachment; filename="${r.name.replace(/[^A-Za-z0-9_-]/g, "_")}-latest.log"`).send(canAccess(me, "players.manage", r.id) ? stream : stream.pipe(maskLines()));
   });
 
   // ---- overview -----------------------------------------------------------------------
@@ -242,7 +250,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
     requirePermission(req, "server.view");
     const r = await row(req.params.id);
     const [storage, disk, backupList, events] = await Promise.all([
-      directorySize(r.directory),
+      servers.storageBytes(r),
       freeDiskSpace(r.directory),
       ctx.backups.list(r.id),
       ctx.activity.list({ serverId: r.id, limit: 15 }),
@@ -262,9 +270,9 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   // ---- configuration --------------------------------------------------------------------
 
   app.get<IdParams>("/api/servers/:id/properties", async (req) => {
-    requirePermission(req, "server.view");
+    const me = requirePermission(req, "server.view");
     const r = await row(req.params.id);
-    return { ...(await game.readProperties(r)), restartRequired: servers.restartRequired.has(r.id), running: servers.agent.isRunning(r.id) };
+    return { ...(await (canAccess(me, "server.configure", r.id) ? game.readProperties(r) : game.readPropertiesWithoutSecrets(r))), restartRequired: servers.restartRequired.has(r.id), running: servers.agent.isRunning(r.id) };
   });
   app.put<IdParams>("/api/servers/:id/properties", async (req, reply) => {
     requirePermission(req, "server.configure");
@@ -323,18 +331,19 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   // ---- Velocity proxy ------------------------------------------------------------------------
 
   app.get<IdParams>("/api/servers/:id/proxy", async (req) => {
-    requirePermission(req, "server.view");
-    return ctx.proxies.overview(await row(req.params.id));
+    const me = requirePermission(req, "server.view");
+    return ctx.proxies.overview(await row(req.params.id), (id) => canSee(me, id));
   });
   app.put<IdParams>("/api/servers/:id/proxy", async (req) => {
-    requirePermission(req, "server.configure");
+    const me = requirePermission(req, "server.configure");
     const body = parse(proxyConfigSchema, req.body);
     const r = await row(req.params.id);
     // Saving reconfigures every backend (forwarding, online-mode, bind address), including the ones being removed,
     // so the user needs the same right on each of them, not only on the proxy.
     const current = (await ctx.proxies.config(r)).backends.map((b) => b.serverId);
     for (const id of new Set([...current, ...body.backends.map((b) => b.serverId)])) requirePermission(req, "server.configure", id);
-    return ctx.proxies.save(r, body, actorOf(req));
+    await ctx.proxies.save(r, body, actorOf(req));
+    return ctx.proxies.overview(r, (id) => canSee(me, id));
   });
   // The forwarding secret lets anyone who can reach a backend log in as any player; configure only.
   app.get<IdParams>("/api/servers/:id/proxy/secret", async (req, reply) => {
@@ -344,7 +353,10 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   });
   app.post<IdParams>("/api/servers/:id/proxy/secret", async (req, reply) => {
     requirePermission(req, "server.configure");
-    await ctx.proxies.regenerateSecret(await row(req.params.id), actorOf(req));
+    const r = await row(req.params.id);
+    // Like saving: the new secret is written into every backend's files.
+    for (const b of (await ctx.proxies.config(r)).backends) requirePermission(req, "server.configure", b.serverId);
+    await ctx.proxies.regenerateSecret(r, actorOf(req));
     return noContent(reply);
   });
 
@@ -379,8 +391,9 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get<IdParams>("/api/servers/:id/properties/export", async (req, reply) => {
     requirePermission(req, "server.view");
     const r = await row(req.params.id);
-    const text = (await servers.sandbox(r).readTextIfExists("server.properties")) ?? "";
-    return reply.header("Content-Type", "text/plain; charset=utf-8").header("Content-Disposition", 'attachment; filename="server.properties"').send(redactProperties(text));
+    // Without secrets for everyone: the file is made to be passed on.
+    const text = (await game.readPropertiesWithoutSecrets(r)).raw;
+    return reply.header("Content-Type", "text/plain; charset=utf-8").header("Content-Disposition", 'attachment; filename="server.properties"').send(text);
   });
 
   app.get<IdParams>("/api/servers/:id/gamerules", async (req) => {
@@ -412,7 +425,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
     return { ...profile, activity: { ...a, addresses: [], recent: a.recent.map((r) => ({ ...r, ip: null })) } };
   });
   // Item and block art for the inventory view: Mojang's textures, downloaded to this machine on first use.
-  app.get<{ Params: { id: string; item: string } }>("/api/servers/:id/item-icons/:item", async (req, reply) => {
+  app.get<{ Params: { id: string; item: string } }>("/api/servers/:id/item-icons/:item", { config: { cookieIsEnough: true } }, async (req, reply) => {
     requirePermission(req, "server.view");
     const file = await game.itemTexture(await row(req.params.id), req.params.item).catch(() => null);
     if (!file) {
@@ -422,7 +435,7 @@ export async function serverRoutes(app: FastifyInstance, ctx: AppContext) {
     return reply.header("content-type", "image/png").header("cache-control", "private, max-age=86400").send(fs.createReadStream(file));
   });
   // A Mojang account's skin, fetched by this server so browsers never contact Mojang themselves.
-  app.get<{ Params: { uuid: string } }>("/api/skins/:uuid", async (req, reply) => {
+  app.get<{ Params: { uuid: string } }>("/api/skins/:uuid", { config: { cookieIsEnough: true } }, async (req, reply) => {
     requirePermission(req, "server.view");
     const skin = await game.skin(req.params.uuid);
     if (!skin) throw new AppError(404, "not_found", "No skin for this player");
@@ -671,6 +684,21 @@ function connectionAddresses(port: number, bind: string): { local: string; lan: 
   return { local: formatAddress("localhost", port), lan: network.map((a) => a.address), network };
 }
 
-function redactProperties(text: string) {
-  return text.replace(/^(rcon\.password\s*[=:]).*$/m, "$1");
+/** Passes a log through with players' IP addresses hidden. */
+function maskLines(): Transform {
+  const decoder = new StringDecoder("utf8");
+  let rest = "";
+  return new Transform({
+    transform(chunk: Buffer, _enc, done) {
+      const text = rest + decoder.write(chunk);
+      let end = text.lastIndexOf("\n") + 1;
+      // A line that never ends is passed on in pieces instead of being collected.
+      if (text.length - end > 64 * 1024) end = text.length;
+      rest = text.slice(end);
+      done(null, maskAddresses(text.slice(0, end)));
+    },
+    flush(done) {
+      done(null, maskAddresses(rest + decoder.end()));
+    },
+  });
 }

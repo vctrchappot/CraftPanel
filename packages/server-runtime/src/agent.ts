@@ -195,13 +195,13 @@ export class LocalAgent extends EventEmitter<AgentEvents> implements RuntimeAgen
     let tps: number | null = null;
     let mspt: number | null = null;
     if (SOFTWARE_INFO[this.software.get(id) ?? "vanilla"].paperCommands) {
-      const m = await s.query("tps", /TPS from last 1m, 5m, 15m:.*/, { timeoutMs: 3000 });
+      const m = await s.query("tps", /^\s*TPS from last 1m, 5m, 15m:.*/, { timeoutMs: 3000 });
       tps = m ? parseTps(m[0]) : null;
-      const ms = await s.query("mspt", /^[◴\s]*([\d.]+)\/([\d.]+)\/([\d.]+)/, { timeoutMs: 3000, swallow: /Server tick times|^\s*$/ });
+      const ms = await s.query("mspt", /^[◴\s]*([\d.]+)\/([\d.]+)\/([\d.]+)/, { timeoutMs: 3000, swallow: /^\s*Server tick times|^\s*$/ });
       mspt = ms ? Number(ms[1]) : null;
     } else {
       // `tick query` exists since 1.20.3; older versions answer "Unknown or incomplete command".
-      const m = await s.query("tick query", /Average time per tick:.*|Unknown or incomplete command.*/, {
+      const m = await s.query("tick query", /^Average time per tick:.*|^Unknown or incomplete command.*/, {
         timeoutMs: 3000,
         swallow: /^The game is running normally|^Target tick rate|^Percentiles:|^P50:|^P\d+|^<--\[HERE\]|^tick query/,
       });

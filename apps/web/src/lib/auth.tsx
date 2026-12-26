@@ -38,6 +38,23 @@ export function useAuth() {
   return ctx;
 }
 
+/** Signs out and forgets what this browser kept of the session: loaded data and the typed console commands. */
+export function useSignOut() {
+  const qc = useQueryClient();
+  const { refresh } = useAuth();
+  return React.useCallback(async () => {
+    await api.post("/api/auth/logout").catch(() => undefined);
+    setCsrfToken(null);
+    try {
+      for (const key of Object.keys(localStorage)) if (key.startsWith("cp-history-")) localStorage.removeItem(key);
+    } catch {
+      // Storage is blocked, so there is nothing in it.
+    }
+    qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "auth" });
+    await refresh();
+  }, [qc, refresh]);
+}
+
 /** The server whose pages are shown; permission checks below it use the user's role on that server. */
 const ServerScopeContext = React.createContext<string | null>(null);
 

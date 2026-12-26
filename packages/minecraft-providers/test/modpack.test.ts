@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createZip, resolveInside } from "@craftpanel/backup";
+import { createZip, SafeDir } from "@craftpanel/backup";
 import { describeModpack, installModpack, readModpack, type MrpackFile } from "../src/modpack";
 
 const sha512 = "a".repeat(128);
@@ -71,7 +71,7 @@ describe("readModpack / installModpack", () => {
     expect((await readModpack(mrpack)).info.name).toBe("Test Pack");
     const server = path.join(dir, "server");
     await fsp.mkdir(server);
-    const result = await installModpack(mrpack, server, async (rel) => resolveInside(server, rel));
+    const result = await installModpack(mrpack, new SafeDir(server));
     expect(result).toEqual({ files: 0, overrides: 3 });
     expect(await fsp.readFile(path.join(server, "config", "a.txt"), "utf8")).toBe("server");
     expect(await fsp.readFile(path.join(server, "config", "b.txt"), "utf8")).toBe("common");

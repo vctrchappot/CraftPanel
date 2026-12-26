@@ -7,17 +7,33 @@ import crypto from "node:crypto";
  */
 const BEGIN = "# >>> CraftPanel: managed in the dashboard, this block is rewritten whenever the settings are saved >>>";
 const END = "# <<< CraftPanel <<<";
-const escape = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const BLOCK = new RegExp(`\\r?\\n?${escape(BEGIN)}[\\s\\S]*?${escape(END)}\\r?\\n?`);
+
+/** Where the managed block starts and ends (line breaks around it included). Plain searches: the text is the plugin's. */
+function findBlock(text: string): { start: number; end: number; body: string } | null {
+  const begin = text.indexOf(BEGIN);
+  const close = begin < 0 ? -1 : text.indexOf(END, begin);
+  if (close < 0) return null;
+  let start = begin;
+  if (text[start - 1] === "\n") start--;
+  if (text[start - 1] === "\r") start--;
+  let end = close + END.length;
+  if (text[end] === "\r") end++;
+  if (text[end] === "\n") end++;
+  return { start, end, body: text.slice(begin + BEGIN.length, close) };
+}
+
+function withoutBlock(text: string): string {
+  const block = findBlock(text);
+  return block ? `${text.slice(0, block.start)}\n${text.slice(block.end)}` : text;
+}
 
 export function withManagedBlock(text: string, lines: string[]): string {
-  const base = text.replace(BLOCK, "\n").replace(/\s+$/, "");
+  const base = withoutBlock(text).trimEnd();
   return `${base ? `${base}\n\n` : ""}${BEGIN}\n${lines.join("\n")}\n${END}\n`;
 }
 
 export function managedBlockOf(text: string): string[] | null {
-  const m = BLOCK.exec(text);
-  return m ? m[0].split(/\r?\n/).filter((l) => l && l !== BEGIN && l !== END) : null;
+  return findBlock(text)?.body.split(/\r?\n/).filter(Boolean) ?? null;
 }
 
 export const MAP_PORT_FIRST = 8100;
@@ -89,7 +105,8 @@ export function mapConf(s: MapSettings, dimension = "overworld", enabled = true)
 
 /** Which dimension a BlueMap map file renders, from its `dimension:` line. */
 export function dimensionOf(mapFile: string): "overworld" | "nether" | "end" | "other" {
-  const m = /^\s*dimension:\s*"([^"]+)"/m.exec(mapFile.replace(BLOCK, ""));
+  let m: RegExpExecArray | null = null;
+  for (const line of withoutBlock(mapFile).split("\n")) if ((m = /^dimension:\s*"([^"]+)"/.exec(line.trim()))) break;
   if (!m) return "other";
   if (m[1] === "minecraft:overworld") return "overworld";
   if (m[1] === "minecraft:the_nether") return "nether";

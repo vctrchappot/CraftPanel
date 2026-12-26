@@ -10,6 +10,8 @@ import net from "node:net";
 const MAX_PACKET = 4096;
 const MAX_CONNECTIONS = 32;
 const IDLE_MS = 5000;
+/** A ping and a join take well under a second; nobody holds one of the few places longer than this. */
+const DEADLINE_MS = 15_000;
 
 export interface SleepListenerOptions {
   port: number;
@@ -77,7 +79,7 @@ export function proxyHeaderLength(buf: Buffer): number | null {
   return buf.length < total ? null : total;
 }
 
-type Phase = "proxy" | "handshake" | "status" | "login" | "done";
+type Phase = "proxy" | "handshake" | "status" | "ping" | "login" | "done";
 
 export class SleepListener {
   private connections = new Set<net.Socket>();
@@ -128,7 +130,11 @@ export class SleepListener {
     if (this.connections.size >= MAX_CONNECTIONS) return void socket.destroy();
     this.connections.add(socket);
     socket.setTimeout(IDLE_MS, () => socket.destroy());
-    socket.on("close", () => this.connections.delete(socket));
+    const deadline = setTimeout(() => socket.destroy(), DEADLINE_MS);
+    socket.on("close", () => {
+      clearTimeout(deadline);
+      this.connections.delete(socket);
+    });
     socket.on("error", () => socket.destroy());
     let buf = Buffer.alloc(0);
     let phase: Phase = "proxy";
@@ -165,9 +171,12 @@ export class SleepListener {
           protocol = proto.value;
           phase = next.value === 1 ? "status" : next.value === 2 || next.value === 3 ? "login" : "done";
           if (phase === "done") return void socket.destroy();
-        } else if (phase === "status") {
-          if (id.value === 0) socket.write(packet(0, text(this.statusJson(protocol))));
-          else if (id.value === 1 && data.length === 8) {
+        } else if (phase === "status" || phase === "ping") {
+          // One answer per connection: the icon makes it a hundred times bigger than the question.
+          if (id.value === 0 && phase === "status") {
+            socket.write(packet(0, text(this.statusJson(protocol))));
+            phase = "ping";
+          } else if (id.value === 1 && data.length === 8) {
             socket.end(packet(1, data));
             phase = "done";
           } else return void socket.destroy();
