@@ -7,7 +7,23 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 ## Unreleased
 
 ### Added
-- Play over the internet without port forwarding: the Network tab now offers six ways to let friends join, each with complete step-by-step instructions. [playit.gg](https://playit.gg) is built in: link an account once with a confirmation in the browser, then turn the tunnel on per server; CraftPanel downloads the agent (checksum-verified), creates the tunnel, keeps it running and follows port changes. A temporary link through [Pinggy](https://pinggy.io) opens with one click, without an account, for 60 minutes. Port forwarding, Tailscale, ngrok and an own VPS come as guides with ready-to-copy commands. Open tunnel addresses appear on the server's Connect card. API: `GET /api/servers/:id/tunnels`, `PUT`/`DELETE /api/servers/:id/tunnels/playit`, `PUT /api/servers/:id/tunnels/pinggy` and `/manual`, `POST`/`DELETE /api/tunnels/playit/link`, and `addresses.public` in the server's network and overview data.
+- Play over the internet: the Network tab offers a choice of ways to let friends join, each with complete step-by-step instructions, and CraftPanel runs them itself:
+  - [playit.gg](https://playit.gg): link an account once with a confirmation in the browser, then turn the tunnel on per server. CraftPanel downloads the agent (checksum-verified), creates the tunnel, keeps it running and follows port changes.
+  - Quick link through [Pinggy](https://pinggy.io): a temporary address with one click, without an account, for 60 minutes.
+  - Port forwarding: on request CraftPanel asks your router (UPnP) to forward the port, renews the rule while it runs and removes it when you turn it off. It never touches the router otherwise, and the manual steps are still there.
+  - Own server: a rented Linux server as your own relay. One block of commands prepares it, with a user that can only open tunnels; CraftPanel connects over SSH with its own key and reconnects by itself.
+  - [Tailscale](https://tailscale.com): shows whether it runs and is signed in on this computer, how many devices are online, and the address and name for your friends.
+  - ngrok through its SSH gateway: add CraftPanel's public key to your ngrok account, nothing to install.
+  - [e4mc](https://modrinth.com/mod/e4mc) for Fabric and NeoForge servers: installed with one click, and the address it gets at each start is shown.
+  - Anything else (frp, bore, …): enter its address.
+
+  Open addresses appear on the server's Connect card. API: `GET /api/servers/:id/tunnels`, `PUT /api/servers/:id/tunnels/{playit,pinggy,ngrok,vps,upnp,e4mc,manual}`, `DELETE /api/servers/:id/tunnels/playit`, `POST`/`DELETE /api/tunnels/playit/link`, `PUT`/`DELETE /api/tunnels/vps`, and `addresses.public` in the server's network and overview data.
+- Tunnels stay open while the dashboard restarts or updates, so players on them stay connected: they run in the runtime service, like the Minecraft servers. This needs the new runtime, which this update installs after your maintenance approval; until then a tunnel closes for a moment with the dashboard.
+- Players' real IP addresses through playit.gg and quick links, for Paper and Purpur 1.19 or newer and Velocity, so IP bans work. Off by default (Network tab); while it is on, the server only accepts players from the tunnel. API: `PUT /api/servers/:id/tunnels/real-ips`.
+- Bedrock players (phones, tablets, consoles, Minecraft for Windows) on Java servers: one switch in the Network tab installs and sets up [Geyser](https://geysermc.org) and Floodgate on Paper, Purpur, Fabric, NeoForge and Velocity, and ViaVersion where an older Paper version needs it. Over the internet they join through their own playit.gg tunnel or the forwarded port. API: `PUT /api/servers/:id/tunnels/bedrock`, `PUT`/`DELETE /api/servers/:id/tunnels/playit-bedrock`.
+
+### Fixed
+- The dashboard no longer causes 404 errors in the browser console when it preloads pages.
 
 ## 1.3.0 – 2026-11-28
 

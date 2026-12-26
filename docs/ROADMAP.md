@@ -10,7 +10,7 @@ Where CraftPanel stands and what comes next. For what is implemented and how it 
 
 - **Persistent monitoring and recoverable background jobs: done (2026-11-28, shipped in 1.2.0 and 1.3.0).** Next in this track: authenticated remote agents (`RuntimeAgent` over the network) and several hosts in one dashboard.
 
-- **Internet tunnels: built, unreleased (2026-12-26).** playit.gg and Pinggy built in, guides for port forwarding, Tailscale, ngrok and an own VPS. Open: one run with an approved playit.gg account (`LINK_PLAYIT=1 … tunnels.mjs`) and on installed services before the next release; then mention it on the website's home page and friends guide. Next ideas are under "Later".
+- **Internet access: built, unreleased (2026-12-26).** playit.gg, Pinggy, own relay over SSH, ngrok, UPnP, e4mc and Tailscale status, tunnels in the runtime service, real player addresses, and Bedrock players through Geyser. Open before the next release: one run with an approved playit.gg account (`LINK_PLAYIT=1 … tunnels.mjs`), including its real-address setting and the Bedrock tunnel; a real Bedrock client; UPnP on a real router; tunnels on installed Linux and Windows services. After the release, mention it on the website's home page and friends guide, whose FAQs still say "not yet" about Bedrock. The branch `feat/remote-agents` also adds database migrations and has to regenerate them when it is merged.
 - **Open verification gaps** (not blockers, listed honestly in STATUS.md): an actual Windows host shutdown on a disposable VM; dashboard-triggered updates and concurrent installers on Windows; the `curl | sudo bash` / `irm | iex` path on a physical Pi and a small VPS.
 - **Application backup and host moves: all three stages done (2026-11-17).** Complete and scheduled archives, retention/failure alerts, optional passphrase encryption and server-backup history, and first-run upload restoration. Verified with real Paper into installed Linux x64/ARM64 and Windows services; browser tests pass on both Linux architectures. Later: S3/USB destinations and pull-based moves. See STATUS.md.
 - **Per-server isolation and resource limits: done (2026-11-16)**, with one accepted gap (section below). Order: Linux isolation (done 2026-11-12) and Linux limits (done 2026-11-13), both verified on an installed Ubuntu service, and Windows limits (done 2026-11-13, verified with a dev-style runtime) and Windows isolation (done 2026-11-15, restricted token per server); the Linux real evidence and the upgrade from 1.0.0 are done (2026-11-16, in CI on x64 and ARM64); the Windows follow-ups and the installed-service evidence followed the same day. The application-backup stages below are complete too. Running the installers on a physical Pi and a small VPS and announcing (step 1) needs hardware and can happen in parallel. Bedrock, Pi/VPS measurements and the Velocity open points (step 4) remain planned.
@@ -143,7 +143,7 @@ The biggest step for "run it on a Pi or VPS": no pnpm, no build on the target ma
 - [x] NeoForge (the installer runs with `--installServer`; servers start via its argument files), with NeoForge mods and modpacks from Modrinth.
 - [x] Modrinth modpacks (`.mrpack`) with one click: Fabric, NeoForge and vanilla packs from the Modrinth catalogue or an uploaded file (Forge/Quilt packs are refused with a clear message).
 - [x] Velocity proxy (several servers behind one address): Velocity from Fill, backends in try order with forced hosts, modern forwarding with a generated secret, Paper/Purpur and Fabric (FabricProxy-Lite) backends configured on start, optional bind to 127.0.0.1.
-- [ ] Bedrock Dedicated Server (x64 only, no ARM; the runtime already supports a custom launch command).
+- [ ] Bedrock Dedicated Server (Bedrock players already join Java servers through Geyser; x64 only, no ARM; the runtime already supports a custom launch command).
 - [x] Hangar as a second plugin source: search, install (Paper jar with SHA-256) and update checks for plugins installed from Hangar.
 
 #### Velocity — open points
@@ -165,16 +165,7 @@ The biggest step for "run it on a Pi or VPS": no pnpm, no build on the target ma
 
 ### Later
 - Several machines in one dashboard (remote agents; the `RuntimeAgent` interface already exists, only `LocalAgent` is implemented).
-- More ways into a server, after playit.gg and Pinggy (built in since 2026-12-26), most useful first:
-  - Tunnel processes owned by the runtime instead of the dashboard, so tunnel players stay connected through dashboard restarts and updates (today they are disconnected; needs a runtime protocol change).
-  - Real player addresses through tunnels (PROXY protocol v2: playit.gg supports it, Paper and Velocity accept it), so IP bans work.
-  - Own relay as a built-in provider: SSH reverse tunnel to a VPS with a key CraftPanel creates, started and watched like the others.
-  - Automatic port forwarding through UPnP/NAT-PMP as an explicit choice with a lease that ends with the server.
-  - Tailscale detection: sign-in state, device name and share link in the guide.
-  - e4mc for Fabric and NeoForge servers (one-click install from Modrinth, address read from the log).
-  - ngrok built in with an authtoken; low priority, TCP needs a payment method.
-  - Bedrock players (UDP) once Geyser or Bedrock servers are supported.
-  - Not planned: Cloudflare Tunnel (players would need cloudflared) and the public bore.pub relay (its domain did not resolve on 2026-12-26 after repeated outages).
+- Ways into a server that are not planned: Cloudflare Tunnel (players would need cloudflared) and the public bore.pub relay (its domain did not resolve on 2026-12-26 after repeated outages). Possible: NAT-PMP/PCP for routers without UPnP.
 - Per-server process isolation (systemd sandboxing, later containers).
 
 ### Website: motion on phones (done 2026-11-15, one gap)

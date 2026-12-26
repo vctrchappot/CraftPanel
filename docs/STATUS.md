@@ -264,9 +264,20 @@ Linux run (WSL 2): `deploy/install-linux.sh` + systemd service, update by re-run
 
 **Backups**: ✅ manual, ✅ scheduled (run-now verified), retention 🟡, configurable destination 🟡, ✅ verification, ✅ restore, 🧪 zip-slip/symlink/zip-bomb protection.
 
-**Networking**: ✅ LAN address detection and copyable addresses, ✅ local port diagnostics, 🟡 public IP and CGNAT check, 🟡 DuckDNS updater, ⏳ UPnP (intentionally not automatic).
+**Networking**: ✅ LAN address detection and copyable addresses, ✅ local port diagnostics, 🟡 public IP and CGNAT check, 🟡 DuckDNS updater, UPnP: see internet access.
 
-**Internet tunnels** (2026-12-26, macOS arm64): ✅ temporary Pinggy link (real Paper 1.21.4 answers a server list ping through the public address; dead after closing; `scripts/real-tests/tunnels.mjs`), ✅ playit.gg claim code registered with the real service, ✅ playit agent 2.1.1 downloaded, checksum-verified, started, a rejected key reported and the agent ended on unlink, ✅ Network tab in Chromium at 1440 and 390 px. 🧪 playit.gg linking, tunnel creation, adoption, port changes, switching off with a kept address, refusals and permissions (scripted playit.gg API and agent). 🟡 An approved playit.gg account end to end (`LINK_PLAYIT=1`), tunnels on installed Linux and Windows services, the Tailscale, ngrok and VPS guides, a tunnel's 60-minute end. Known limit: tunnels run in the dashboard process, so their players are disconnected when it restarts.
+**Internet access** (2026-12-26, macOS arm64, `scripts/real-tests/tunnels.mjs` and `internet-access.mjs`):
+- **Pinggy**: ✅ a real Paper 1.21.4 answers through the public address, dead after closing. 🟡 The 60-minute end.
+- **Tunnels in the runtime**: ✅ a Pinggy address and an open connection on it survive a dashboard restart. 🧪 Re-adoption and cleanup. 🟡 On installed Linux and Windows services.
+- **Real player addresses**: ✅ Paper 1.21.4 logs the visitor's public address through Pinggy, refuses direct connections, and works normally after switching off. 🧪 playit.gg's setting (scripted API). 🟡 With a real playit.gg account; Velocity.
+- **playit.gg**: ✅ claim code registered with the real service, agent 2.1.1 downloaded, checksum-verified, started, a rejected key reported and the agent ended on unlink. 🧪 Linking, tunnel creation, adoption, port changes, switching off with a kept address, refusals and permissions (scripted API and agent). 🟡 An approved account end to end (`LINK_PLAYIT=1`), and whether its API accepts the Bedrock tunnel type.
+- **Own relay**: ✅ against a real sshd on the same machine: restricted key, refused key explained, reconnects by itself. 🟡 The setup commands on a rented server.
+- **ngrok**: ✅ the real gateway's refusal of an unknown key is recognised. 🟡 With an account, including its output format.
+- **UPnP**: ✅ finds a real router and reads its public address (read-only). 🧪 Adding, renewing, removing, foreign and permanent rules (scripted router). 🟡 A real rule on a real router.
+- **e4mc**: ✅ Fabric 1.21.4 answers through its e4mc address. 🟡 NeoForge.
+- **Tailscale**: ✅ status on macOS. 🧪 Other states. 🟡 Linux and Windows.
+- **Bedrock players**: ✅ Geyser and Floodgate start on Paper 1.21.4, Fabric 26.4.1 and Velocity 4.4.1 and Geyser's signaling answers on its port. 🟡 A real Bedrock client joining, NeoForge.
+- ✅ Network tab in Chromium at 1440 and 390 px, without 404s from preloading.
 
 **Automation**: ✅ cron schedules with presets and next-run preview, run history, 🧪 de-duplication (one timer per job, unique run slot per minute, no overlap).
 

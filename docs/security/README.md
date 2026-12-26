@@ -58,11 +58,15 @@ CraftPanel administers processes and files on the host. Whoever controls an Owne
 ## Internet tunnels
 
 - A tunnel forwards one server's Minecraft port and nothing else; the target is always the server's own address and port, never user input.
-- The playit agent is a pinned release, checked against a SHA-256 in CraftPanel's source before every start. It is a third-party program that runs as the dashboard's account. Its key is stored in the database (never sent to the browser, included in application backups like other credentials) and handed over in a private file under `tunnels/`, not on the command line. The key is "self-managed": it can only change this agent's own tunnels.
-- Only owners link an account and see the claim link, because whoever approves it owns the tunnels. Opening tunnels needs `network.manage`.
-- Pinggy uses the system's `ssh` without the user's configuration, keys or agent; the host key is remembered on first use in `tunnels/known_hosts`. Its free addresses contain the public IP address.
-- Tunnel programs get a minimal environment without `CRAFTPANEL_*` variables.
-- Players arrive from the server's own address, so IP bans and per-IP limits don't work through a tunnel.
+- Tunnel programs run in the runtime service under its own account (in the dashboard with an older or no runtime), with a minimal environment without `CRAFTPANEL_*` variables; on isolated Linux installs also without capabilities. The runtime starts only the system's `ssh` and programs inside `<data>/tunnels`, as an argument list without a shell. Keys are handed over in private files under `tunnels/private/`, deleted when the tunnel closes, never on the command line.
+- The playit agent is a pinned release, checked against a SHA-256 in CraftPanel's source before every start. It is a third-party program. Its key is stored in the database (never sent to the browser, included in application backups like other credentials). The key is "self-managed": it can only change this agent's own tunnels.
+- Only owners link an account and see the claim link, because whoever approves it owns the tunnels; only owners set the relay server. Opening tunnels needs `network.manage`, installing e4mc or Geyser also `plugins.manage`.
+- Pinggy, ngrok and the own relay use the system's `ssh` without the user's configuration, keys or agent; host keys are remembered on first use in `tunnels/known_hosts`, so the first connection trusts the network. Pinggy's free addresses contain the public IP address.
+- CraftPanel creates one Ed25519 key for ngrok and the relay. The private key stays in the database like the playit key. The setup commands for the relay always create a user of their own (`craftpanel-tunnel`): no shell, no password, `restrict,port-forwarding` for the key, and only remote forwarding in `sshd_config`. That user can open any free unprivileged port on the relay.
+- **UPnP** is used only for servers where someone switched it on; CraftPanel doesn't look for routers otherwise. Answers are accepted only from the address that sent them, rules last an hour and are renewed, and CraftPanel changes or deletes only rules it made for this computer. Rules another device holds are left alone.
+- **Real player addresses** (PROXY protocol v2) are off by default: players then arrive from the server's own address, so IP bans and per-IP limits don't work through a tunnel. With them on, the server believes the address in the header, so it is bound to 127.0.0.1 and the bind address is locked. Programs on the same computer could still forge an address.
+- **e4mc** and **Geyser** are third-party add-ons with the same rights as any other add-on. Floodgate lets Bedrock players in with their Xbox account; its key stays in the server's folder. CraftPanel gets the Floodgate plugin from GeyserMC's own download server (SHA-256 checked), everything else from Modrinth.
+- An address from e4mc is accepted only from its own log line and only under `e4mc.link`, so chat can't plant another one.
 
 ## Known limitations (be aware)
 
