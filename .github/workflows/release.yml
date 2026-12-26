@@ -7,7 +7,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 # One publication per tag; a second push of the same tag waits instead of racing it.
@@ -15,12 +15,14 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+# Building runs the code of every dependency, so it gets no right to publish; the second job only passes the finished
+# files on. Actions are pinned to commits, because a tag can be moved.
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
       - name: Version, changelog and tag are consistent
@@ -45,8 +47,8 @@ jobs:
           done
           echo "::error::No finished CI run for $sha after 200 minutes"
           exit 1
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           cache: pnpm
@@ -76,9 +78,39 @@ jobs:
 
           Already installed: run the same command again, or the update command shown in Settings → Security & about. Servers, worlds and backups are kept.
           NOTES
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      # For the signed statement which commit and workflow the files come from (gh attestation verify).
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: release
+          path: release
+      - name: The files are the ones that were built
+        run: cd release && sha256sum --check SHA256SUMS
+      - uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            release/craftpanel-*.tar.gz
+            release/install.sh
+            release/install.ps1
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           prerelease=""
           [[ $GITHUB_REF_NAME == *-* ]] && prerelease="--prerelease"
