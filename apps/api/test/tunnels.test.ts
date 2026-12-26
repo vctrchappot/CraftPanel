@@ -20,6 +20,8 @@ import { router as fakeRouter } from "../../../packages/network/test/router";
 const cloud = {
   claim: "WaitingForUserVisit",
   createError: null as string | null,
+  /** Answers "AgentVersionTooOld" this often, as it does until it has seen the agent online. */
+  unseen: 2,
   tunnels: [] as { id: string; port: string; ip: string; enabled: boolean; type?: string; proxy?: string | null }[],
   calls: [] as { path: string; auth: string | null; body: any }[],
 };
@@ -35,10 +37,13 @@ const fakeFetch = (async (url: string, init: RequestInit) => {
     case "/claim/setup": return ok(cloud.claim);
     case "/claim/exchange": return ok({ secret_key: "s3cret" });
     case "/v1/agents/rundata":
-      return ok({ tunnels: cloud.tunnels.filter((t) => t.enabled).map((t) => ({ id: t.id, display_address: `${t.id}.joinmc.link`, tunnel_type: t.type ?? "minecraft-java", agent_config: { fields: [{ name: "local_ip", value: t.ip }, { name: "local_port", value: t.port }] } })), pending: [] });
+      return ok({ agent_id: "agent-1", tunnels: cloud.tunnels.filter((t) => t.enabled).map((t) => ({ id: t.id, display_address: `${t.id}.joinmc.link`, tunnel_type: t.type ?? "minecraft-java", agent_config: { fields: [{ name: "local_ip", value: t.ip }, { name: "local_port", value: t.port }] } })), pending: [] });
     case "/v1/tunnels/create": {
       if (cloud.createError) return fail(cloud.createError);
-      const t = { id: `t${cloud.tunnels.length + 1}`, ...fields(body.origin.data.config), enabled: true, type: body.ports.details as string, proxy: null as string | null };
+      // The real service refuses anything that doesn't fit its schema this way.
+      if (typeof body.name !== "string" || !body.protocol?.type || !body.endpoint?.type || body.ports || body.origin?.data?.agent_id !== "agent-1") return new Response(JSON.stringify({ status: "error", data: { type: "validation", message: "failed to parse body" } }), { status: 400 });
+      if (!launches.some((l) => l.command === "playitd") || cloud.unseen-- > 0) return fail("AgentVersionTooOld");
+      const t = { id: `t${cloud.tunnels.length + 1}`, ...fields(body.origin.data.config), enabled: true, type: body.protocol.details as string, proxy: null as string | null };
       cloud.tunnels.push(t);
       return ok({ id: t.id });
     }
@@ -83,6 +88,7 @@ beforeAll(async () => {
       fetch: fakeFetch,
       agentPath: path.join(root, "tunnels", "playitd"),
       claimPollMs: 10,
+      createRetryMs: 10,
       probe: async () => relay.reachable,
       tailscale: async () => ({ state: "running", ip: "100.64.0.5", name: "home.tail1.ts.net", devices: 2, online: 1 }),
       spawn: ((command: string, args: string[], opts: object) => {
@@ -141,7 +147,7 @@ describe("internet tunnels", () => {
     await vi.waitFor(async () => expect((await view(id)).playit).toMatchObject({ state: "online", address: "t1.joinmc.link" }));
     const created = cloud.calls.find((c) => c.path === "/v1/tunnels/create")!;
     expect(created.auth).toBe("Agent-Key s3cret");
-    expect(created.body).toMatchObject({ name: "CraftPanel berlebens-Welt", ports: { details: "minecraft-java" }, origin: { data: { config: { fields: [{ name: "local_ip", value: "127.0.0.1" }, { name: "local_port", value: "25601" }] } } } });
+    expect(created.body).toMatchObject({ name: "CraftPanel berlebens-Welt", protocol: { type: "tunnel-type", details: "minecraft-java" }, origin: { data: { config: { fields: [{ name: "local_ip", value: "127.0.0.1" }, { name: "local_port", value: "25601" }] } } } });
     expect((await call(owner, "GET", `/api/servers/${id}/network`)).json().addresses.public).toEqual([{ address: "t1.joinmc.link", provider: "playit", label: "Internet (playit.gg)" }]);
     // The key is in a private file, not on the command line.
     expect(launches).toHaveLength(1);
@@ -164,7 +170,7 @@ describe("internet tunnels", () => {
     expect((await call(owner, "GET", `/api/servers/${id}/network`)).json().addresses.public).toEqual([]);
     await call(owner, "PUT", `/api/servers/${id}/tunnels/playit`, { enabled: true });
     expect(cloud.tunnels).toHaveLength(1);
-    expect(cloud.tunnels[0]!.enabled).toBe(true);
+    await vi.waitFor(() => expect(cloud.tunnels[0]!.enabled).toBe(true));
     await vi.waitFor(async () => expect((await view(id)).playit.state).toBe("online"));
   });
 
@@ -175,10 +181,15 @@ describe("internet tunnels", () => {
     await call(owner, "PUT", `/api/servers/${second}/tunnels/playit`, { enabled: true });
     await vi.waitFor(async () => expect((await view(second)).playit.address).toBe("own.joinmc.link"));
     const third = await addServer("Third", 25611);
-    const refused = await call(owner, "PUT", `/api/servers/${third}/tunnels/playit`, { enabled: true });
-    expect(refused.statusCode).toBe(502);
-    expect(refused.json().error).toMatchObject({ message: "playit.gg wants a verified account first" });
-    expect((await view(third)).playit.state).toBe("off");
+    const toggle = (enabled: boolean) => call(owner, "PUT", `/api/servers/${third}/tunnels/playit`, { enabled });
+    await toggle(true);
+    await vi.waitFor(async () => expect((await view(third)).playit).toMatchObject({ state: "error", exists: false, message: "playit.gg wants a verified account first" }));
+    // Trying again after fixing it.
+    cloud.createError = null;
+    await toggle(true);
+    await vi.waitFor(async () => expect((await view(third)).playit).toMatchObject({ state: "online", exists: true }));
+    await call(owner, "DELETE", `/api/servers/${third}/tunnels/playit`);
+    expect((await view(third)).playit).toMatchObject({ state: "off", exists: false });
     expect(launches.filter((l) => l.command === "playitd").length).toBeLessThanOrEqual(2);
   });
 

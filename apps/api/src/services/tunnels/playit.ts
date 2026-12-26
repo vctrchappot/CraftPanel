@@ -11,6 +11,8 @@ import { specKey, type TunnelHandler } from "./supervisor";
 
 const CLAIM_LIFETIME_MS = 15 * 60_000;
 const PROCESS = "playit";
+/** playit.gg learns the agent's version a few seconds after it connected, and refuses new tunnels until then. */
+const VERSION_WAIT_MS = 90_000;
 
 /** A server's tunnel for Java players, and the one for Bedrock players. */
 export type PlayitKind = "java" | "bedrock";
@@ -41,7 +43,7 @@ export function explainPlayit(err: unknown): { message: string; hint: string } {
       return { message: "playit.gg no longer accepts this link", hint: "Unlink playit.gg here and link it again." };
     case "ProxyProtocolNotSupportedByAgent":
     case "AgentVersionTooOld":
-      return { message: "playit.gg requires a newer agent", hint: "Update CraftPanel." };
+      return { message: "playit.gg doesn't accept the playit agent's version", hint: "Turn the tunnel off and on again in a minute. If that doesn't help, update CraftPanel." };
     default:
       return { message: err instanceof PlayitError ? err.message : `playit.gg: ${(err as Error).message}`, hint: "You can also create the tunnel at playit.gg yourself: type Minecraft Java, with this server's port as the local port. CraftPanel picks it up." };
   }
@@ -68,9 +70,12 @@ export class PlayitTunnels {
   private claim: { code: string; state: "waiting" | "approve" | "failed"; message: string | null; expiresAt: number; actor: Actor } | null = null;
   /** Problems with one tunnel, shown on the server's Network tab. */
   private problems = new Map<string, { message: string; hint: string }>();
+  /** Tunnels just switched on that still have to be created or enabled at playit.gg, once the agent is connected. */
+  private wanted = new Set<string>();
+  private opening = new Set<string>();
   private queues = new Queues();
 
-  constructor(private d: TunnelDeps, private opts: { fetch?: typeof fetch; agentPath?: string; claimPollMs?: number; /** A tunnel got its address, or another one. */ addressed?: (kind: PlayitKind, serverId: string) => void } = {}) {
+  constructor(private d: TunnelDeps, private opts: { fetch?: typeof fetch; agentPath?: string; claimPollMs?: number; createRetryMs?: number; /** A tunnel got its address, or another one. */ addressed?: (kind: PlayitKind, serverId: string) => void } = {}) {
     this.api = (secret) => new PlayitApi(secret ?? null, opts.fetch);
   }
 
@@ -89,7 +94,10 @@ export class PlayitTunnels {
   }
 
   async forget(id: string) {
-    for (const kind of ["java", "bedrock"] as const) this.problems.delete(`${kind}:${id}`);
+    for (const kind of ["java", "bedrock"] as const) {
+      this.problems.delete(`${kind}:${id}`);
+      this.wanted.delete(`${kind}:${id}`);
+    }
     await this.syncAgent();
   }
 
@@ -102,6 +110,7 @@ export class PlayitTunnels {
     const agent = this.agentStatus();
     if (agent.state !== "online") return { state: agent.state === "error" ? "error" : "starting", address, message: agent.message, hint: agent.hint };
     const live = this.lifecycle?.tunnels.find((x) => x.id === t[c.id]);
+    if (!t[c.id] || this.wanted.has(`${kind}:${t.serverId}`)) return { state: "starting", address, message: "Setting up the tunnel at playit.gg", hint: null };
     if (live?.disabled) return { state: "error", address, message: `playit.gg has switched this tunnel off: ${live.disabled}`, hint: "Open playit.gg → Tunnels to see why." };
     if (live) return { state: "online", address: live.address, message: null, hint: null };
     return { state: "starting", address, message: this.lifecycle?.pending.find((x) => x.id === t[c.id])?.message ?? "playit.gg is assigning an address", hint: null };
@@ -188,6 +197,7 @@ export class PlayitTunnels {
     await this.d.settings.set({ playitSecret: "" });
     await this.d.store.saveAll({ playitTunnelId: null, playitEnabled: false, playitAddress: null, playitBedrockId: null, playitBedrockEnabled: false, playitBedrockAddress: null });
     this.problems.clear();
+    this.wanted.clear();
     await this.d.activity.event(null, "tunnel.unlinked", "playit.gg unlinked, its tunnels are closed", { actor });
     await this.d.activity.audit(actor, "tunnel.playit_unlink", null);
   }
@@ -201,11 +211,11 @@ export class PlayitTunnels {
       if (enabled) {
         if (!secret) throw conflict("Link a playit.gg account first");
         await requireOwnEntrance(this.d.proxies, row);
-        const id = await this.ensure(kind, row, secret).catch((err) => {
-          throw err instanceof AppError ? err : refused(err);
-        });
-        await this.d.store.save(row.id, { [c.id]: id, [c.enabled]: true });
+        this.localTarget(kind, row, await this.d.store.row(row.id));
+        await this.d.store.save(row.id, { [c.enabled]: true });
+        this.wanted.add(`${kind}:${row.id}`);
       } else {
+        this.wanted.delete(`${kind}:${row.id}`);
         const id = (await this.d.store.row(row.id))?.[c.id];
         // A tunnel deleted at playit.gg is as closed as it gets.
         if (id && secret) await unlessGone(this.api(secret).enableTunnel(id, false));
@@ -215,6 +225,52 @@ export class PlayitTunnels {
     });
     await record(this.d, row, actor, enabled ? "opened" : "closed", "playit", c.label);
     await this.syncAgent();
+    void this.openWanted().catch(() => undefined);
+  }
+
+  /**
+   * Creates or enables what is switched on. playit.gg refuses tunnels for an agent it has never seen online, so this
+   * waits for the agent; its connection calls this again.
+   */
+  private async openWanted() {
+    if (this.stopped || this.lifecycle?.state !== "running") return;
+    for (const t of await this.d.store.all())
+      for (const kind of ["java", "bedrock"] as const) {
+        const key = `${kind}:${t.serverId}`;
+        if (!t[KINDS[kind].enabled] || this.opening.has(key) || this.problems.has(key) || (t[KINDS[kind].id] && !this.wanted.has(key))) continue;
+        this.opening.add(key);
+        void this.open(kind, t.serverId, key).catch(() => undefined).finally(() => {
+          this.opening.delete(key);
+          // Switched off and on again in the meantime.
+          if (this.wanted.has(key)) void this.openWanted().catch(() => undefined);
+        });
+      }
+  }
+
+  private async open(kind: PlayitKind, serverId: string, key: string) {
+    const c = KINDS[kind];
+    for (const end = Date.now() + VERSION_WAIT_MS; ; ) {
+      // Not one long turn in the queue: switching off has to get through while this waits.
+      const again = await this.queues.run(serverId, async () => {
+        const secret = (await this.d.settings.get()).playitSecret;
+        if (this.stopped || !secret || !(await this.d.store.row(serverId))?.[c.enabled]) return false;
+        try {
+          const id = await this.ensure(kind, await this.d.servers.row(serverId), secret);
+          await this.d.store.save(serverId, { [c.id]: id });
+          this.wanted.delete(key);
+          this.problems.delete(key);
+          return false;
+        } catch (err) {
+          if (err instanceof PlayitError && err.code === "AgentVersionTooOld" && Date.now() < end) return true;
+          this.wanted.delete(key);
+          this.problems.set(key, err instanceof AppError ? { message: err.message, hint: err.hint ?? "" } : explainPlayit(err));
+          return false;
+        }
+      });
+      if (!again) break;
+      await new Promise((r) => setTimeout(r, this.opts.createRetryMs ?? 3000).unref());
+    }
+    await this.saveAddresses();
   }
 
   /** Deletes the tunnel at playit.gg; a new one gets another address. */
@@ -226,6 +282,7 @@ export class PlayitTunnels {
       if (id && secret) await unlessGone(this.api(secret).deleteTunnel(id));
       await this.d.store.save(row.id, { [c.id]: null, [c.enabled]: false, [c.address]: null });
       this.problems.delete(`${kind}:${row.id}`);
+      this.wanted.delete(`${kind}:${row.id}`);
     });
     await record(this.d, row, actor, "removed", "playit", c.label);
     await this.syncAgent();
@@ -367,10 +424,16 @@ export class PlayitTunnels {
     if (state.state !== "running") return;
     this.failures = 0;
     this.reported = false;
+    await this.saveAddresses();
+    await this.openWanted();
+  }
+
+  private async saveAddresses() {
+    const tunnels = this.lifecycle?.state === "running" ? this.lifecycle.tunnels : [];
     for (const t of await this.d.store.all())
       for (const kind of ["java", "bedrock"] as const) {
         const c = KINDS[kind];
-        const live = state.tunnels.find((x) => x.id === t[c.id]);
+        const live = tunnels.find((x) => x.id === t[c.id]);
         if (!live?.address || live.address === t[c.address]) continue;
         await this.d.store.save(t.serverId, { [c.address]: live.address });
         this.opts.addressed?.(kind, t.serverId);

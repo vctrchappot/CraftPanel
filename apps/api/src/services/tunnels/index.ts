@@ -25,6 +25,8 @@ export interface TunnelOverrides {
   /** Skips the download and runs this program from the tunnels folder as the playit agent. */
   agentPath?: string;
   claimPollMs?: number;
+  /** Pause before asking playit.gg for a tunnel again while it doesn't know the agent yet. */
+  createRetryMs?: number;
   /** Where routers are looked for. */
   ssdp?: { address: string; port: number };
   /** Whether a public port answers. */

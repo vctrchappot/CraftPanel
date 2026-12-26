@@ -27,6 +27,16 @@ export function ToggleButton({ toggle, on, labels = ["Turn on", "Turn off"], dis
 
 export const hostPort = (t: ServerTunnels) => `${t.target.host.includes(":") ? `[${t.target.host}]` : t.target.host}:${t.target.port}`;
 
+/** For a way that is on but was refused; switching it on again starts over. */
+export function TryAgain({ toggle, status }: { toggle: ReturnType<typeof useTunnelToggle>; status: TunnelStatus }) {
+  if (status.state !== "error") return null;
+  return (
+    <Button size="sm" onClick={() => toggle.mutate({ enabled: true })} loading={toggle.isPending}>
+      Try again
+    </Button>
+  );
+}
+
 export function Steps({ children }: { children: React.ReactNode }) {
   return <ol className="space-y-5">{children}</ol>;
 }

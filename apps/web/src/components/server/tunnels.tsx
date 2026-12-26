@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { BedrockPlayers, RealAddresses } from "./tunnel-extras";
-import { AddressBox, Code, Command, Ext, hostPort, ShareAddress, StatusLine, Step, Steps, ToggleButton, tunnelKeys, useTunnelToggle, Waiting } from "./tunnel-parts";
+import { AddressBox, Code, Command, Ext, hostPort, ShareAddress, StatusLine, Step, Steps, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle, Waiting } from "./tunnel-parts";
 import { CopyButton } from "./workspace";
 
 type Method = "playit" | "pinggy" | "upnp" | "tailscale" | "vps" | "ngrok" | "e4mc" | "manual";
@@ -191,6 +191,7 @@ function Playit({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {
               <StatusLine status={p} />
               <div className="flex flex-wrap gap-2">
                 <ToggleButton toggle={toggle} on={p.state !== "off"} disabled={!!t.behindProxy} />
+                <TryAgain toggle={toggle} status={p} />
                 {p.exists && (
                   <Button size="sm" variant="ghost" onClick={() => setConfirm("remove")}>
                     Remove tunnel
@@ -284,11 +285,7 @@ function PortForwarding({ server: s, t, port, forwardTarget }: Props & { t: Serv
             <StatusLine status={u} />
             <div className="flex flex-wrap gap-2">
               <ToggleButton toggle={toggle} on={u.state !== "off"} disabled={!!t.behindProxy} />
-              {u.state === "error" && (
-                <Button size="sm" onClick={() => toggle.mutate({ enabled: true })} loading={toggle.isPending}>
-                  Try again
-                </Button>
-              )}
+              <TryAgain toggle={toggle} status={u} />
             </div>
           </div>
         </Step>

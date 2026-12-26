@@ -7,7 +7,7 @@ import type { ServerDetail, ServerTunnels } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
-import { AddressBox, Code, Ext, StatusLine, ToggleButton, tunnelKeys, useTunnelToggle } from "./tunnel-parts";
+import { AddressBox, Code, Ext, StatusLine, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle } from "./tunnel-parts";
 import { CopyButton } from "./workspace";
 
 /** Players' real addresses through playit.gg and Pinggy, so IP bans work. */
@@ -140,6 +140,7 @@ function BedrockAddresses({ server: s, t, port, forwardTarget }: { server: Serve
             {p.state === "online" && p.address && <SplitAddress address={p.address} />}
             <div className="flex flex-wrap gap-2">
               <ToggleButton toggle={toggle} on={p.state !== "off"} labels={["Turn on playit.gg for Bedrock", "Turn off"]} />
+              <TryAgain toggle={toggle} status={p} />
               {p.exists && (
                 <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>
                   Remove tunnel

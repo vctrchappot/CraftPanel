@@ -65,6 +65,9 @@ const localConfig = (t: { localIp: string; localPort: number }) => ({
 });
 
 export class PlayitApi {
+  /** This agent's id at playit.gg, known once tunnels() has been asked. */
+  private agentId: string | null = null;
+
   constructor(private secret: string | null = null, private fetchImpl: typeof fetch = fetch) {}
 
   private async call<T>(path: string, body: object): Promise<T> {
@@ -104,7 +107,8 @@ export class PlayitApi {
   }
 
   async tunnels(): Promise<PlayitTunnel[]> {
-    const data = await this.call<{ tunnels?: RawTunnel[]; pending?: RawTunnel[] }>("/v1/agents/rundata", {});
+    const data = await this.call<{ agent_id?: string; tunnels?: RawTunnel[]; pending?: RawTunnel[] }>("/v1/agents/rundata", {});
+    this.agentId = data.agent_id ?? null;
     return [...(data.tunnels ?? []), ...(data.pending ?? [])].map((t) => {
       const field = (name: string) => t.agent_config?.fields?.find((f) => f.name === name)?.value ?? null;
       const port = field("local_port");
@@ -113,12 +117,13 @@ export class PlayitApi {
   }
 
   async createTunnel(t: { name: string; type: PlayitTunnelType; localIp: string; localPort: number }): Promise<string> {
+    // As in playit's own Minecraft plugin; its agent's source still lists an older form the service no longer reads.
     const made = await this.call<{ id: string }>("/v1/tunnels/create", {
-      ports: { type: "tunnel-type", details: t.type },
-      origin: { type: "agent", data: { agent_id: null, config: localConfig(t) } },
-      enabled: true,
-      alloc: null,
       name: t.name,
+      protocol: { type: "tunnel-type", details: t.type },
+      origin: { type: "agent", data: { agent_id: this.agentId, config: localConfig(t) } },
+      endpoint: { type: "region", details: { region: "global", port: null } },
+      enabled: true,
       firewall_id: null,
     });
     return made.id;
