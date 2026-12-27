@@ -6,6 +6,8 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+## 1.4.0 – 2026-12-27
+
 ### Upgrading
 - Sign in again once after the update.
 - The runtime service changes, so the update asks for a maintenance approval and restarts running servers. On Linux, updating also renews the systemd units.
