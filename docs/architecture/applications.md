@@ -30,6 +30,7 @@ Someone who runs Minecraft servers with CraftPanel can also run the things aroun
 | Free ports are worked out separately in the wizard, `ServerService` and `BedrockService` | One `PortRegistry` for TCP and UDP |
 | "**Application backup**" already means a backup of CraftPanel itself (`app.backup`, `app.configure`, `AppBackupService`) | Name clash. UI text becomes "CraftPanel backup"; routes, job kind, file names and format stay. New code always says `application`, never `app` |
 | Server archives are ZIP and don't keep owners | Volumes need tar (uid, gid, modes, links) |
+| The unmerged branch `feat/remote-agents` (2026-12-21, about 8,300 added lines) adds hosts and a `host_id`, and changes `servers.ts`, `jobs`, the wizard and `install.sh` | Applications are prepared for hosts from the start (`host_id`, ports per host), and M1 touches those files as little as possible. Whichever is merged second regenerates its migration |
 
 ## 3. Architecture
 
@@ -92,10 +93,10 @@ Only new tables and nullable columns, so existing data isn't rewritten.
 
 | Table | Contents |
 | --- | --- |
-| `applications` | id, name, description, icon, `source` (`image`, `compose`, `blueprint`), blueprint id and version, desired state, last status and error, limits, auto-start, timestamps |
+| `applications` | id, `host_id` (always `local` for now), name, description, icon, `source` (`image`, `compose`, `blueprint`), blueprint id and version, desired state, last status and error, limits, auto-start, timestamps |
 | `application_revisions` | Immutable: validated specification, images with digests, who, when, result. Basis for "what changed" and rollback |
 | `application_secrets` | Name, encrypted value, delivery (`env` or `file`) |
-| `application_ports` | Service, container port, `tcp`/`udp`, host port, exposure, label, whether it is a web page. Unique per protocol and host port |
+| `application_ports` | Service, container port, `tcp`/`udp`, host port, exposure, label, whether it is a web page. Unique per host, protocol and host port |
 | `application_volumes` | Service, path, Docker volume, generation, include in backups |
 | `application_backups` | Like `backups`, plus the revision |
 | `application_tunnels` | Port, provider, address, state |
@@ -253,3 +254,4 @@ Each milestone ends in a stable, tested state. The feature stays off until M8, s
 | 3 | Rename "Application backup" to "CraftPanel backup" in the UI? | **Yes.** Otherwise two different things share a name |
 | 4 | Applications visible only to users who see all servers, roles per application later? | **Yes** |
 | 5 | Where do real tests run? The development Mac has no Docker | Docker Engine in a Linux VM on the Mac, plus CI. CI alone works but makes every try slow |
+| 6 | Merge `feat/remote-agents` first? | **No, Applications first**, on this machine only. The branch wasn't part of 1.4.0 and needs its own review; `host_id` keeps the way open. If it should ship soon, turn the order around, because M1 and M8 change the same files |
