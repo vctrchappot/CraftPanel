@@ -35,6 +35,15 @@ The settings file is kept on updates. A checkout doesn't load `.env` by itself; 
 | `CRAFTPANEL_UPDATE_CHECK` | `true` | `false` never contacts GitHub for the update notice |
 | `CRAFTPANEL_RELEASE_DIR` | none | Folder of release archives for offline updates |
 
+### Applications
+
+Read by the container service from `/etc/craftpanel/containers.env`, which only root can change. Apply changes with `sudo systemctl restart craftpanel-containers`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `CRAFTPANEL_CONTAINERS_HOST_FOLDERS` | none | Folders of this computer that [applications](/docs/guides/applications/) may use, separated by colons |
+| `CRAFTPANEL_DOCKER_SOCKET` | `/var/run/docker.sock` | Docker Engine's socket |
+
 ## Data directory
 
 | System | Default |

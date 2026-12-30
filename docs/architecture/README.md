@@ -23,6 +23,7 @@ Browser ──HTTP/WS──▶ Control API ──▶ RuntimeClient ──local I
 | `packages/config` | Lossless `server.properties` parser/serializer and the settings catalog (groups, types, help, restart flags). |
 | `packages/backup` | Zip creation with progress and SHA-256, CRC verification, safe extraction (zip-slip, symlink and zip-bomb protection), `BackupStorage` abstraction (local today, S3-compatible later). |
 | `packages/network` | LAN address detection, port checks, WAN/CGNAT diagnostics, DDNS providers (DuckDNS), playit.gg API client, SSH arguments and keys for Pinggy, ngrok and the own relay, UPnP port mapping, Tailscale status, server list ping, external status services (`external.ts`: mcstatus.io first, mcsrvstat.us as second opinion and fallback; every installation asks from its own address, with request spacing, answers kept as long as the service repeats them, and a pause after a refusal). `apps/api/src/services/tunnels/` decides which tunnels are open; their processes run in the runtime service (`packages/server-runtime/src/tunnel-host.ts`) and are picked up again after a dashboard restart. A runtime without that ability, or none, makes the dashboard run them itself. |
+| `packages/containers` | Hosted applications: Docker Engine client, Compose import and generation, container service and its client. |
 | `packages/scheduler` | Cron validation and a de-duplicating in-process scheduler (croner). |
 
 ## Key design decisions
@@ -40,6 +41,8 @@ Browser ──HTTP/WS──▶ Control API ──▶ RuntimeClient ──local I
 **Application backups and first-run restore.** A consistent database snapshot plus optional server files and earlier backup history can be exported as ZIP or a passphrase-encrypted archive. Fresh installations can upload and activate one through setup; offline import remains available. [Format, secrets and activation recovery](application-backups.md).
 
 **Velocity proxy.** A Velocity server is a server with `SOFTWARE_INFO.proxy`: no world, players, game rules or `server.properties`, so those services answer 409 and the dashboard hides the tabs. `ProxyService` keeps the backend list and the forwarding secret in the database and writes `forwarding.secret` into the proxy's directory (state from the older `.craftpanel-proxy.json` is imported once). It plugs into `ServerService.hooks`: `created` writes the initial files, `beforeStart` rewrites `velocity.toml` before a proxy starts and, before a backend starts, sets `online-mode=false` plus Paper's `proxies.velocity` (or FabricProxy-Lite's config) with the secret. Saving the list on a running proxy sends `velocity reload`; backends pick up changes on their next start. The TOML/YAML edits are small line-based editors (`packages/config/src/proxy.ts`) that keep everything they don't own.
+
+**Applications (optional).** Containers next to the game servers, through a third process that is the only one to reach Docker. See [applications.md](applications.md).
 
 **Remote agents (future).** `RuntimeAgent` separates orchestration from process control. `RuntimeClient` implements local IPC and `LocalAgent` is the process owner (also injectable for embedded tests). Remote hosts would need authenticated remote transport plus filesystem, installation and resource operations that still belong to the local API today. Container isolation is a later phase.
 

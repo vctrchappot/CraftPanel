@@ -33,6 +33,10 @@ irm https://github.com/vctrchappot/CraftPanel/releases/latest/download/install.p
 
 **Updates in both installers:** installers reject concurrent runs and unsupported recovery protocols before stopping anything. Dashboard-only updates snapshot SQLite and replace the API while Minecraft keeps running. A changed runtime or legacy migration requires explicit maintenance approval (`--allow-runtime-restart` on Linux; `CRAFTPANEL_ALLOW_RUNTIME_RESTART=1` on Windows), saves/stops games and snapshots the runtime registry separately. Dashboard approval is bound to the exact runtime hash and expires after ten minutes. Failed updates restore the previous database, application and startup artifacts; changed-runtime rollback also restores registry ownership and boot policy. If recovery fails, the affected components stay stopped. Runtime startup starts only games with auto-start enabled. See [update recovery](#update-recovery).
 
+## Applications (optional, Linux)
+
+`sudo /opt/craftpanel/update.sh --with-applications` adds `craftpanel-containers.service`, which needs Docker Engine 25+ with Compose; the installer checks for both before it stops anything and never installs Docker itself. `--without-applications` stops the applications and removes the service. Both leave the Minecraft runtime running, and later updates keep the choice. Settings for the service are in `/etc/craftpanel/containers.env` (root only), logs in `journalctl -u craftpanel-containers`. Uninstalling stops applications and keeps their volumes. Design: [applications.md](../architecture/applications.md).
+
 ## Build it yourself
 
 ```bash
@@ -187,7 +191,7 @@ Configure nginx's certificate and HTTP-to-HTTPS redirect separately. Restrict `1
 
 ## Application backups and moving hosts
 
-**Settings → Backups → Application backup** writes the database, the `CRAFTPANEL_*` settings, the TLS certificate and key and, optionally, every server into one file (`<backup folder>/application/craftpanel-app-….zip`, mode 0600, not encrypted). `node apps/api/dist/index.js import-backup <file> [--replace]` restores it into a stopped installation as the service account: see [Moving CraftPanel to another computer](https://craftpanel.vctr.site/docs/administration/maintenance/#moving-craftpanel-to-another-computer). Settings and certificate of the old host are placed in `<data>/import/` and never applied automatically; the game files of every server are downloaded again at the first start.
+**Settings → Backups → CraftPanel backup** writes the database, the `CRAFTPANEL_*` settings, the TLS certificate and key and, optionally, every server into one file (`<backup folder>/application/craftpanel-app-….zip`, mode 0600, not encrypted). `node apps/api/dist/index.js import-backup <file> [--replace]` restores it into a stopped installation as the service account: see [Moving CraftPanel to another computer](https://craftpanel.vctr.site/docs/administration/maintenance/#moving-craftpanel-to-another-computer). Settings and certificate of the old host are placed in `<data>/import/` and never applied automatically; the game files of every server are downloaded again at the first start.
 
 ## Deployment diagnostics
 

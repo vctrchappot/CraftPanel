@@ -39,6 +39,8 @@ In development the dashboard calls the API cross-origin (`NEXT_PUBLIC_API_URL`),
 - `apps/api/test`: authentication, CSRF, Origin checks, the RBAC matrix for all roles, input validation, file-manager traversal, EULA enforcement, audit log, setup-token protection.
 - `tests/e2e`: the primary success path in a browser: setup → wizard → install → EULA → start → console command → settings → backup → stop → restore.
 
+Applications need a Docker Engine: set `CRAFTPANEL_DOCKER_SOCKET` (and `CRAFTPANEL_DOCKER_CLI`, if `docker` with Compose isn't in `PATH`) and `pnpm dev` talks to it directly, without the container service. `E2E_APPLICATIONS=1 pnpm test:e2e` runs their browser flows, `CRAFTPANEL_TEST_DOCKER=<socket> pnpm vitest run packages/containers` the engine tests. On a Mac, a Linux VM with Docker (Lima, for example) works. Don't export these variables for the normal test run: a backup test records every `CRAFTPANEL_*` variable.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on pushes to `main` and `release/**`, pull requests, manually and once a week. Its first job also runs `node scripts/release.mjs check` (versions and changelog, see [RELEASING.md](../RELEASING.md)). A change only runs the jobs of the areas it touches; `scripts/ci-changes.mjs` holds the rules and `scripts/ci-changes.test.ts` tries them (`node scripts/ci-changes.mjs --files <paths>` shows what a change would run).

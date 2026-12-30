@@ -6,6 +6,13 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Added
+- Applications (Linux, off by default): run a database, a bot, a status page or another game's server next to your Minecraft servers, from a template (MariaDB, PostgreSQL, Redis, Uptime Kuma, Luanti), any container image or a Compose file. Live logs, CPU, memory and network history, backups and schedules, encrypted passwords, internet access through your router or relay server, and updates that return to the old version and its data if the new one doesn't work. Set it up with `sudo /opt/craftpanel/update.sh --with-applications` (needs Docker Engine), then switch it on under Settings → Applications. Minecraft servers still need no Docker.
+- `install.sh --with-applications` and `--without-applications`; `doctor` checks Docker where applications are set up.
+
+### Changed
+- "Application backup" is now called "CraftPanel backup". Files, schedules and the API are unchanged. It includes hosted applications; their passwords only when you set a passphrase.
+
 ## 1.4.0 – 2026-12-27
 
 ### Upgrading
