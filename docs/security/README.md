@@ -89,6 +89,7 @@ Optional, off by default ([design](../architecture/applications.md)).
 - Folders of the host need the administrator's permission in `/etc/craftpanel/containers.env` (root only); links that lead out of an allowed folder are refused.
 - Secret values and registry tokens are encrypted (AES-256-GCM) with a key outside the database; revealing one needs `application.configure` and is audited. This protects a leaked database, not a compromised host.
 - Users limited to selected servers get no application data, in the API or over the WebSocket.
+- Applications can also run on a connected platform ([design](../architecture/applications.md#12-connected-platforms)). Its credential is encrypted like registry tokens, never returned, and only sent to the address it was entered for, over HTTPS (plain HTTP only on this computer) and without following redirects. Only owners connect platforms. Give the credential the fewest rights and an expiry date on the platform; revoke it there when you disconnect.
 - Remaining: containers share the kernel and reach the local network; Docker's published ports bypass `ufw`; volumes have no size limit; where game servers have no accounts of their own, a plugin can use the container service within these rules.
 
 ## Known limitations (be aware)

@@ -23,7 +23,7 @@ export function OverviewTab({ application: a, stream }: { application: Applicati
     <div className="grid gap-10 lg:grid-cols-3">
       <div className="min-w-0 space-y-10 lg:col-span-2">
         {a.capabilities.connect && <Connection application={a} />}
-        {a.capabilities.metrics && <Load application={a} stream={stream} />}
+        {a.capabilities.metrics && a.status !== "waiting" && <Load application={a} stream={stream} />}
         {a.capabilities.services && <Services services={a.services} />}
         <Section title="Recent activity">
           <Panel>{activity.data ? <EventList events={activity.data} compact /> : <Skeleton className="m-4 h-16" />}</Panel>

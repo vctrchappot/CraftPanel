@@ -6,6 +6,9 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Added
+- Applications can run on a connected platform instead of this computer, starting with Orbit (Settings → Applications → Platforms). Choose where an application runs when you create it; the platform looks after it, with its own approvals, backups, updates and addresses, and keeps it running while CraftPanel is off. Entirely optional: applications on this computer work as before, and a platform needs no Docker here.
+
 ## 1.5.0 – 2026-12-30
 
 ### Added

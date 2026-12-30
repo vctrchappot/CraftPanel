@@ -182,7 +182,7 @@ function ServiceForm({ service, onChange, applicationId, platform, limits, hostF
               {!platform && <Field label="On port" htmlFor={`${id}-out-${j}`}>
                 <Input id={`${id}-out-${j}`} type="number" min={1} max={65535} disabled={p.exposure === "internal"} value={p.host || ""} onChange={(e) => base({ ports: replace(s.ports, j, { host: Number(e.target.value) }) })} />
               </Field>}
-              <div className="flex justify-end"><RemoveRow label={`Remove port ${p.container}`} onClick={() => base({ ports: s.ports.filter((_, k) => k !== j) })} /></div>
+              <div className={cn("flex justify-end", platform && "col-span-2 sm:col-span-1")}><RemoveRow label={`Remove port ${p.container}`} onClick={() => base({ ports: s.ports.filter((_, k) => k !== j) })} /></div>
               {p.protocol === "tcp" && p.exposure !== "internal" && (
                 <label className="col-span-full flex items-center gap-2 text-[13px] text-muted-foreground">
                   <input type="checkbox" className="accent-foreground" checked={p.web} onChange={(e) => base({ ports: replace(s.ports, j, { web: e.target.checked }) })} />
@@ -235,7 +235,7 @@ function ServiceForm({ service, onChange, applicationId, platform, limits, hostF
         ))}
       </Group>
 
-      <Group title="Limits" help={limits ? "Protects your game servers: the application can't use more than this." : "This computer's Docker can't enforce limits."}>
+      <Group title="Limits" help={platform ? "The application can't use more than this." : limits ? "Protects your game servers: the application can't use more than this." : "This computer's Docker can't enforce limits."}>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Memory (MB)" htmlFor={`${id}-mem`} help={s.memoryMb === 0 ? "No limit" : platform ? undefined : "0 for no limit"}>
             <Input id={`${id}-mem`} type="number" min={0} step={128} disabled={!limits} placeholder={String(DEFAULT_APP_MEMORY_MB)} value={s.memoryMb ?? ""} onChange={(e) => base({ memoryMb: e.target.value === "" ? null : Number(e.target.value) })} />

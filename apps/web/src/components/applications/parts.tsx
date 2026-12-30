@@ -59,7 +59,7 @@ export function HostProblem({ host: h, className }: { host: ApplicationHostRef |
   if (!h || (h.connected && !h.paused)) return null;
   return h.paused
     ? <Callout title={`${h.name} is paused`} className={className}>CraftPanel doesn&apos;t talk to it until an owner resumes it under Settings. What runs there keeps running.</Callout>
-    : <Callout variant="warning" title={h.problem ?? `No connection to ${h.name}`} className={className}>{h.hint && `${h.hint} `}What runs there keeps running.</Callout>;
+    : <Callout variant="warning" title={`No connection to ${h.name}`} className={className}>{[h.problem && `${h.problem.replace(/\.$/, "")}.`, h.hint].filter(Boolean).join(" ")} What runs there keeps running.</Callout>;
 }
 
 /** An address of a connected platform, ready to copy; a path-less host is still being assigned. */

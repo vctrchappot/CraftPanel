@@ -2,7 +2,7 @@
 
 ## Applications (2026-12-30)
 
-Optional hosting of containers next to the game servers (Linux, off by default); design in [architecture/applications.md](architecture/applications.md). Not released yet.
+Optional hosting of containers next to the game servers (Linux, off by default); design in [architecture/applications.md](architecture/applications.md). Released in 1.5.0.
 
 - 🧪 Unit and integration tests with a fake engine: definition and Compose import with bypass attempts, permissions and visibility, secrets, lifecycle, updates with rollback, backups, schedules, tunnels, `doctor`, CraftPanel backup.
 - ✅ Docker 29.10 on Ubuntu 26.04 (ARM64 VM): `packages/containers/test/docker.test.ts` (volume archives with owners, refused archives, foreign containers untouched, logs, limits) and the browser flows (`E2E_APPLICATIONS=1`): MariaDB with backup, change, automatic undo and restore; an image with a secret; Compose with two services, deleted and brought back.
