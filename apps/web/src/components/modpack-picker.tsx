@@ -208,7 +208,7 @@ function PreparedSummary({ pack, onChange }: { pack: PreparedModpack; onChange: 
           Change
         </Button>
       </div>
-      <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-1.5">
+      <dl className="grid grid-cols-[140px_minmax(0,1fr)] gap-x-4 gap-y-1.5">
         <dt className="text-muted-foreground">Runs on</dt>
         <dd>
           {i.loader ? `${i.software === "neoforge" ? "NeoForge" : "Fabric Loader"} ${i.loader}` : "Vanilla"} · Minecraft {i.mcVersion}

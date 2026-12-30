@@ -23,7 +23,7 @@ export function ColourStyleBar({ canEdit, onColor, onToggle, onClear }: { canEdi
               aria-label={c.name}
               onMouseDown={keepSelection}
               onClick={() => onColor(c.code)}
-              className="size-6 rounded-[4px] border border-foreground/15 outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              className="size-6 rounded-[4px] pointer-coarse:size-8 border border-foreground/15 outline-none transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
               style={{ background: c.hex }}
             />
           </Tooltip>
@@ -149,9 +149,9 @@ function EffectsPanel({ canEdit, onPaint }: { canEdit: boolean; onPaint: (stops:
       </div>
       <div className="flex flex-wrap items-center gap-2 rounded-md bg-surface px-3 py-2">
         <span className="text-[13px] font-medium">Your own</span>
-        <input type="color" aria-label="Gradient start colour" value={from} disabled={!canEdit} onChange={(e) => setFrom(e.target.value)} className="h-7 w-9 cursor-pointer rounded-md border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50" />
+        <input type="color" aria-label="Gradient start colour" value={from} disabled={!canEdit} onChange={(e) => setFrom(e.target.value)} className="h-7 w-9 cursor-pointer pointer-coarse:h-9 pointer-coarse:w-11 rounded-md border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50" />
         <span aria-hidden className="h-1.5 w-12 rounded-full" style={{ backgroundImage: gradientCss([from, to]) }} />
-        <input type="color" aria-label="Gradient end colour" value={to} disabled={!canEdit} onChange={(e) => setTo(e.target.value)} className="h-7 w-9 cursor-pointer rounded-md border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50" />
+        <input type="color" aria-label="Gradient end colour" value={to} disabled={!canEdit} onChange={(e) => setTo(e.target.value)} className="h-7 w-9 cursor-pointer pointer-coarse:h-9 pointer-coarse:w-11 rounded-md border border-border bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-50" />
         <Button type="button" variant="secondary" size="sm" disabled={!canEdit} onMouseDown={keepSelection} onClick={() => onPaint([from, to])} className="ml-auto">
           Apply gradient
         </Button>

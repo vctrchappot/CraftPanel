@@ -99,7 +99,7 @@ function Frame({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-dvh">
-      <aside className={cn("fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-border bg-background transition-transform lg:translate-x-0", mobileOpen ? "translate-x-0" : "-translate-x-full")}>
+      <aside className={cn("fixed inset-y-0 left-0 z-40 flex w-60 flex-col overflow-y-auto overscroll-contain border-r border-border bg-background transition-transform lg:translate-x-0", mobileOpen ? "translate-x-0" : "-translate-x-full")}>
         <Sidebar onSearch={() => setPaletteOpen(true)} />
       </aside>
       {mobileOpen && <div className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setMobileOpen(false)} />}
@@ -135,7 +135,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
 
   return (
     <>
-      <div className="flex h-14 items-center gap-2.5 px-4">
+      <div className="flex h-14 shrink-0 items-center gap-2.5 px-4">
         <Wordmark className="text-[19px]" />
         <span
           className={cn("ml-auto size-1.5 rounded-full", connection === "open" ? "bg-success" : connection === "connecting" ? "bg-warning animate-pulse" : "bg-destructive")}
@@ -145,11 +145,11 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="px-3 pb-2">
         <button
           onClick={onSearch}
-          className="flex h-8 w-full items-center gap-2 rounded-md border border-border bg-surface px-2.5 text-[13px] text-muted-foreground shadow-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex h-8 w-full items-center gap-2 rounded-md border pointer-coarse:h-10 border-border bg-surface px-2.5 text-[13px] text-muted-foreground shadow-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Search className="size-3.5" />
           Search…
-          <Kbd className="ml-auto">Ctrl K</Kbd>
+          <Kbd className="ml-auto pointer-coarse:hidden">Ctrl K</Kbd>
         </button>
         <AssistantSidebarButton />
       </div>
@@ -161,7 +161,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
               key={item.href}
               href={item.href}
               className={cn(
-                "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "flex h-8 items-center gap-2.5 rounded-md px-2.5 pointer-coarse:h-10 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active || (item.href === "/servers/" && pathname.startsWith("/server")) || (item === APPLICATIONS && pathname.startsWith("/application")) ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
             >
@@ -174,12 +174,12 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
       <div className="mt-3 flex items-center justify-between px-5 pb-1">
         <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Servers</span>
         {canCreate && (
-          <Link href="/servers/new/" className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="New server">
+          <Link href="/servers/new/" className="rounded p-0.5 pointer-coarse:-mr-2 pointer-coarse:p-2.5 text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="New server">
             <Plus className="size-3.5" />
           </Link>
         )}
       </div>
-      <div className="scrollbar-thin flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
+      <div className="scrollbar-thin min-h-32 flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
         {servers.isLoading && [0, 1].map((i) => <Skeleton key={i} className="h-11" />)}
         {servers.data?.map((s) => (
           <SidebarServer key={s.id} server={s} active={activeServer === s.id} />
@@ -206,11 +206,11 @@ function AssistantSidebarButton() {
   return (
     <button
       onClick={toggleAssistant}
-      className="mt-1.5 flex h-8 w-full items-center gap-2 rounded-md px-2.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="mt-1.5 flex h-8 w-full pointer-coarse:h-10 items-center gap-2 rounded-md px-2.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Sparkles className="size-3.5" />
       Ask the assistant
-      <Kbd className="ml-auto">Ctrl I</Kbd>
+      <Kbd className="ml-auto pointer-coarse:hidden">Ctrl I</Kbd>
     </button>
   );
 }

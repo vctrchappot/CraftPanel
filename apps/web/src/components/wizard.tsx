@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlertTriangle, Boxes, Check, Network, Hammer, ChevronLeft, ChevronRight, Coffee, Feather, Globe, Home, Info, Package, Puzzle, ShieldCheck, Zap } from "lucide-react";
-import { Badge, Button, Callout, ChoiceCard, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Switch, Textarea, cn } from "@craftpanel/ui";
+import { Badge, Button, Callout, ChoiceCard, Field, Input, NativeSelect, PageHeader, Panel, Skeleton, Switch, Textarea, cn, useCurrentInRow } from "@craftpanel/ui";
 import { assessHost, buildFieldLabel, buildName, PERFORMANCE_PRESETS, PRESET_INFO, presetViewDistance, recommendPreset, SOFTWARE_INFO, softwareLabel, type CreateServerInput, type ServerSoftware } from "@craftpanel/shared";
 import { api, ApiError, errorMessage } from "@/lib/api";
 import { useServers } from "@/lib/queries";
@@ -48,6 +48,13 @@ export function CreateServerWizard() {
   const servers = useServers();
   const system = useSystem();
   const [step, setStep] = React.useState(0);
+  const row = useCurrentInRow<HTMLOListElement>(String(step));
+  // On a phone "Continue" is below the fold; the next step starts at its beginning.
+  const shownStep = React.useRef(step);
+  React.useEffect(() => {
+    if (shownStep.current !== step && window.scrollY > (row.current?.offsetTop ?? 0)) window.scrollTo({ top: 0 });
+    shownStep.current = step;
+  }, [step, row]);
   const [submitting, setSubmitting] = React.useState(false);
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const nextPort = React.useMemo(() => {
@@ -204,17 +211,17 @@ export function CreateServerWizard() {
   return (
     <div className="space-y-8">
       <PageHeader title="Create a server" description="CraftPanel downloads official server software and a compatible Java runtime. Nothing is shared with third parties." />
-      <div className="grid gap-8 lg:grid-cols-[200px_1fr]">
-        <ol className="flex gap-1 overflow-x-auto lg:flex-col" aria-label="Steps">
+      <div className="grid gap-8 lg:grid-cols-[200px_minmax(0,1fr)]">
+        <ol ref={row} className="cp-swipe relative flex gap-1 lg:flex-col" aria-label="Steps">
           {steps.map((s, i) => (
-            <li key={s}>
+            <li key={s} className="shrink-0">
               <button
                 type="button"
                 onClick={() => i < step && setStep(i)}
                 disabled={i > step}
                 aria-current={i === step ? "step" : undefined}
                 className={cn(
-                  "flex h-8 w-full items-center gap-2.5 whitespace-nowrap rounded-md px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-8 w-full items-center gap-2.5 whitespace-nowrap pointer-coarse:h-10 rounded-md px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
                   i === step ? "bg-muted font-medium text-foreground" : i < step ? "text-foreground hover:bg-muted/60" : "text-muted-foreground",
                 )}
               >
@@ -532,7 +539,7 @@ export function CreateServerWizard() {
 
             {steps[step] === "Review" && (
               <div className="max-w-xl space-y-6">
-                <dl className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2.5 text-[13px]">
+                <dl className="grid grid-cols-[90px_minmax(0,1fr)] sm:grid-cols-[140px_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-[13px]">
                   {[
                     ["Name", f.name],
                     ...(modpack ? [["Modpack", `${modpack.info.name} ${modpack.info.version} · ${modpack.info.serverFiles} files`]] : []),
@@ -551,7 +558,7 @@ export function CreateServerWizard() {
                   ].map(([k, v]) => (
                     <React.Fragment key={k}>
                       <dt className="text-muted-foreground">{k}</dt>
-                      <dd className="break-all font-medium capitalize-first">{v}</dd>
+                      <dd className="min-w-0 [overflow-wrap:anywhere] font-medium capitalize-first">{v}</dd>
                     </React.Fragment>
                   ))}
                 </dl>

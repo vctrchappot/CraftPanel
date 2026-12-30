@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpCircle, Clock, ExternalLink, Loader2, Play, RotateCw, Square } from "lucide-react";
-import { Button, Callout, ConfirmDialog, EmptyState, Progress, Skeleton, cn } from "@craftpanel/ui";
+import { Button, Callout, ConfirmDialog, EmptyState, Progress, Skeleton, cn, useCurrentInRow } from "@craftpanel/ui";
 import type { ApplicationDetail, JobInfo } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
@@ -57,18 +57,19 @@ function useTabs(a: ApplicationDetail): [string, string][] {
 function Ready({ application: a, tab: wanted, stream }: { application: ApplicationDetail; tab: string; stream: ApplicationStream }) {
   const tabs = useTabs(a);
   const tab = tabs.some(([t]) => t === wanted) ? wanted : "overview";
+  const row = useCurrentInRow<HTMLElement>(tab);
   return (
     <div className="space-y-6">
       <Header application={a} />
       <Banners application={a} />
-      <nav className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto overflow-y-hidden px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Application sections">
+      <nav ref={row} className="cp-swipe relative -mx-1 flex gap-1 px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Application sections">
         {tabs.map(([t, label]) => (
           <Link
             key={t}
             href={`/application/?id=${a.id}${t === "overview" ? "" : `&tab=${t}`}`}
             scroll={false}
             className={cn(
-              "relative whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "relative shrink-0 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               tab === t ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
             )}
             aria-current={tab === t ? "page" : undefined}
@@ -100,7 +101,7 @@ function Header({ application: a }: { application: ApplicationDetail }) {
         <ApplicationIcon blueprint={a.blueprint} size={56} className="mt-0.5" />
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="truncate text-2xl font-medium tracking-tight">{a.name}</h1>
+            <h1 className="line-clamp-2 text-2xl [overflow-wrap:anywhere] sm:line-clamp-1 font-medium tracking-tight">{a.name}</h1>
             <ApplicationBadge status={a.status} />
           </div>
           <p className="break-words text-[13px] text-muted-foreground">

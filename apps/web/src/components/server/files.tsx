@@ -66,14 +66,14 @@ export function FilesTab({ server: s }: { server: ServerDetail }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <nav className="flex min-w-0 flex-1 items-center gap-1 text-[13px]" aria-label="Breadcrumb">
-          <button onClick={() => setPath("")} className="flex items-center gap-1 rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+        <nav className="flex min-w-0 basis-full flex-wrap items-center gap-1 sm:flex-1 sm:basis-0 sm:flex-nowrap text-[13px]" aria-label="Breadcrumb">
+          <button onClick={() => setPath("")} className="flex items-center gap-1 rounded px-1.5 py-1 pointer-coarse:py-2 text-muted-foreground hover:bg-muted hover:text-foreground">
             <Home className="size-3.5" /> Server
           </button>
           {crumbs.map((c, i) => (
             <React.Fragment key={i}>
               <ChevronRight className="size-3.5 text-muted-foreground" />
-              <button onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))} className="truncate rounded px-1.5 py-1 hover:bg-muted">
+              <button onClick={() => setPath(crumbs.slice(0, i + 1).join("/"))} className="truncate rounded px-1.5 py-1 hover:bg-muted pointer-coarse:py-2">
                 {c}
               </button>
             </React.Fragment>
@@ -102,7 +102,7 @@ export function FilesTab({ server: s }: { server: ServerDetail }) {
         ) : q.error ? (
           <p className="p-4 text-[13px] text-destructive">{errorMessage(q.error)}</p>
         ) : (
-          <table className="w-full min-w-[520px] text-[13px]">
+          <table className="cp-table w-full min-w-[520px] text-[13px]">
             <tbody className="divide-y divide-border">
               {path && (
                 <tr className="cursor-pointer hover:bg-muted/50" onClick={() => setPath(crumbs.slice(0, -1).join("/"))}>
@@ -115,7 +115,7 @@ export function FilesTab({ server: s }: { server: ServerDetail }) {
                 <tr key={e.path} className="group hover:bg-muted/50">
                   <td className="px-4 py-2">
                     <button
-                      className="flex items-center gap-2.5 text-left hover:underline"
+                      className="flex max-w-full items-center gap-2.5 text-left [overflow-wrap:anywhere] hover:underline pointer-coarse:min-h-8 [&_svg]:shrink-0"
                       onClick={() => (e.type === "directory" ? setPath(e.path) : TEXT_EXT.test(e.name) || e.size < 1024 * 1024 ? setEditing(e.path) : downloadUrl(`/api/servers/${s.id}/files/download?path=${encodeURIComponent(e.path)}`))}
                     >
                       {e.type === "directory" ? <Folder className="size-4 text-muted-foreground" /> : TEXT_EXT.test(e.name) ? <FileText className="size-4 text-muted-foreground" /> : <File className="size-4 text-muted-foreground" />}
@@ -124,7 +124,7 @@ export function FilesTab({ server: s }: { server: ServerDetail }) {
                   </td>
                   <td className="w-24 px-4 py-2 text-right tabular-nums text-muted-foreground">{e.type === "file" ? formatBytes(e.size) : ""}</td>
                   <td className="w-36 px-4 py-2 text-muted-foreground">{timeAgo(e.modifiedAt)}</td>
-                  <td className="w-12 px-2 py-1 text-right">
+                  <td className="cp-row-actions w-12 px-2 py-1 text-right">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${e.name}`}>
