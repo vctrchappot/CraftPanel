@@ -1,9 +1,19 @@
 # Implementation status
 
+## What the assistant does, shown live (2026-12-30)
+
+Not released yet. The assistant's activity, thoughts and formatted answers, and applications as a ninth area it can work with.
+
+- A conversation is sent as numbered changes (`run`, `item.add`, `item.delta`, `item.update`; `packages/shared/src/assistant.ts`); a gap in the numbers makes the panel load the conversation again. The instructions are fixed when a conversation starts, because newer Claude models refuse a changed history.
+- 🧪 `apps/api/test/assistant.test.ts` (30 tests): changes add up to the stored conversation, thoughts from Claude's summaries, `reasoning_content`, `reasoning` and `<think>`, thoughts switched off, the applications tools with a stand-in for Docker (permissions, approvals, no stored value in any answer). `apps/web/test/markdown.test.ts`: tables, nested lists, half-written answers.
+- ✅ `E2E_MOBILE=1 pnpm test:e2e` in Chromium and WebKit at 320, 390 and 844 px, against a scripted model that streams: table, code block, live application card, unfolded steps, a thought read while it comes, the view staying at the end, approval and decline. Screenshots looked at by hand, also at 1440 px.
+- ✅ `scripts/real-tests/assistant.mjs` on a real Paper 1.21.4 server.
+- 🟡 Not run against a real provider (no key on the test machine), nor with applications on a real Docker Engine.
+
 ## The dashboard on phones (2026-12-30)
 
 - ✅ `E2E_MOBILE=1 pnpm test:e2e` in Chromium and WebKit (what iPhones use), with a running Paper server and an application behind it: every page, tab, menu, dialog and wizard step at 320×568, 390×844 and 844×390 with touch. Nothing sticks out of the screen, is cut off or covered, no field is small enough to make iOS zoom, no control is lower than 32 px. The same check found 568 problems in 1.5.0's pages. Screenshots looked at by hand.
-- 🟡 Not on a physical phone; not checked: the assistant's panel, the live map and a player's profile.
+- 🟡 Not on a physical phone; not checked: the live map and a player's profile.
 
 ## Applications on a connected platform (2026-12-30)
 
