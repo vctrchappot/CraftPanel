@@ -1,0 +1,56 @@
+# systemd unit for CraftPanel's container service on Linux: the only process of an installation that reaches Docker.
+# Installed by deploy/install.sh --with-applications; replaced on update. Settings only an administrator may change
+# (allowed host folders, another Docker socket) go into /etc/craftpanel/containers.env, which is kept.
+[Unit]
+Description=CraftPanel container service (applications)
+After=docker.service docker.socket
+Wants=docker.service
+
+[Service]
+Type=simple
+User=craftpanel-containers
+# The socket belongs to this group, so the dashboard can connect and nobody else.
+Group=craftpanel
+SupplementaryGroups=docker
+WorkingDirectory=/opt/craftpanel
+ExecStart=/usr/bin/node apps/api/dist/containers.js
+Environment=NODE_ENV=production
+Environment=CRAFTPANEL_CONTAINERS_SOCKET=/run/craftpanel-containers/control.sock
+Environment=CRAFTPANEL_CONTAINERS_INSTANCE=craftpanel
+EnvironmentFile=-/etc/craftpanel/containers.env
+RuntimeDirectory=craftpanel-containers
+RuntimeDirectoryMode=0750
+# Applications belong to Docker and keep running while this service restarts.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+
+# Hardening. Whoever may use Docker could become root through it, so this process gets nothing else: no network, no
+# capabilities, no access to CraftPanel's data (servers, accounts, keys).
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/var/lib/craftpanel
+ProtectSystem=strict
+# Read-only instead of hidden: allowed host folders may be below /home.
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

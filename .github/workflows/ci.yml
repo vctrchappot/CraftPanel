@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       areas:
-        description: 'Areas to run: "all", or some of app, install, plugin, service, site (comma separated)'
+        description: 'Areas to run: "all", or some of app, applications, install, plugin, service, site (comma separated)'
         default: all
   # Pushes and pull requests only run the jobs their changes need (see "Changes" below). A weekly full run catches
   # what no change in this repository causes: new Minecraft releases, runner images, dependency drift.
@@ -31,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       app: ${{ steps.scope.outputs.app }}
+      applications: ${{ steps.scope.outputs.applications }}
       install: ${{ steps.scope.outputs.install }}
       site: ${{ steps.scope.outputs.site }}
       plugin: ${{ steps.scope.outputs.plugin }}
@@ -388,6 +389,62 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Hosted applications with the runner's Docker Engine, on x64 and ARM64: the engine's own tests, the dashboard flows, and
+  # every template, update and undone update through an installed service whose container service is the only one to
+  # reach Docker.
+  # None of it may end up in the Minecraft runtime: a changed runtime stops running servers on update.
+  applications:
+    name: Applications (${{ matrix.os }}, ${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.applications == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        part: [dashboard, service]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CRAFTPANEL_TEST_DOCKER: /var/run/docker.sock
+      CRAFTPANEL_DOCKER_SOCKET: /var/run/docker.sock
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: docker version && docker compose version
+      - name: The Minecraft runtime contains nothing of it
+        run: "! grep -q 'site.vctr.craftpanel.instance' apps/api/dist/runtime.js"
+      - name: Container engine against real Docker
+        if: matrix.part == 'dashboard'
+        run: pnpm exec vitest run packages/containers
+      - if: matrix.part == 'dashboard'
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Dashboard flows with real containers
+        if: matrix.part == 'dashboard'
+        run: pnpm test:e2e
+        env:
+          E2E_APPLICATIONS: 1
+      - name: Installed service, every template, updates, switching off and uninstalling
+        if: matrix.part == 'service'
+        run: |
+          node scripts/real-tests/installer-fixtures.mjs test-results/applications craftpanel-ops-app
+          sudo env "PATH=$PATH" node scripts/real-tests/applications-service.mjs test-results/applications craftpanel-ops-app 19711
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: applications-${{ matrix.os }}-${{ matrix.part }}
+          path: |
+            test-results/
+            playwright-report/
+            !test-results/applications/*.tar.gz
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The website: unit tests, production build, and every built page opened at a phone and a desktop width
   # (apps/site/scripts/smoke.mjs: no console errors, no horizontal overflow, scroll reveals fire).
   site:
@@ -412,7 +469,7 @@ jobs:
   # matrix jobs by name doesn't work once they can be skipped: a skipped matrix job reports without its OS.)
   result:
     name: CI result
-    needs: [changes, test, plugin, e2e, installer, package-linux, package-windows, linux-service, application-migration, linux-upgrade, site]
+    needs: [changes, test, plugin, e2e, installer, package-linux, package-windows, linux-service, application-migration, linux-upgrade, applications, site]
     if: always()
     runs-on: ubuntu-latest
     steps:

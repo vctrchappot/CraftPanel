@@ -446,7 +446,7 @@ export async function* demux(stream: AsyncIterable<Buffer>): AsyncGenerator<{ st
 
 function unreachable(err: NodeJS.ErrnoException): Error {
   if (err.code === "ENOENT" || err.code === "ECONNREFUSED") return new EngineError("no_docker", "Docker isn't running on this computer", "Install Docker Engine, or start it with: sudo systemctl start docker");
-  if (err.code === "EACCES") return new EngineError("no_access", "CraftPanel's container service may not use Docker", "Its account needs to be in the group docker. Run the installer again with --with-applications.");
+  if (err.code === "EACCES") return new EngineError("no_access", "CraftPanel's container service may not use Docker", "It needs Docker's group. Run the installer again with --with-applications.");
   return err;
 }
 

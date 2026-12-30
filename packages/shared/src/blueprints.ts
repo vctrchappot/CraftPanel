@@ -33,6 +33,16 @@ export interface Blueprint {
 
 const name = (key: string, label: string, value: string): BlueprintField => ({ key, label, type: "text", default: value, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,31}$", hint: "Letters, digits and _" });
 
+/** The image has no game, and without one the server doesn't start. Every game gets a world of its own. */
+const LUANTI_START = [
+  "set -e", 'id="${GAME##*/}"', "home=/var/lib/minetest/.minetest",
+  'if [ ! -f "$home/games/$id/game.conf" ]; then echo "Downloading $GAME from content.luanti.org"',
+  'rm -rf /tmp/game', 'mkdir -p "$home/games" /tmp/game',
+  'curl -fsSL -o /tmp/game.zip "https://content.luanti.org/packages/$GAME/download/"', "unzip -q /tmp/game.zip -d /tmp/game",
+  'conf="$(find /tmp/game -name game.conf | head -n 1)"', 'mv "$(dirname "$conf")" "$home/games/$id"', "rm -rf /tmp/game /tmp/game.zip", "fi",
+  'exec luantiserver --gameid "$id" --world "$home/worlds/$id"',
+].join("; ");
+
 export const BLUEPRINTS: Blueprint[] = [
   {
     id: "mariadb", name: "MariaDB", category: "database", website: "https://mariadb.org",
@@ -76,8 +86,14 @@ export const BLUEPRINTS: Blueprint[] = [
   {
     id: "luanti", name: "Luanti", category: "game", website: "https://www.luanti.org",
     description: "Open voxel game platform, formerly Minetest. Players connect over UDP.",
-    fields: [{ key: "port", label: "Port on this computer", type: "port", default: "30000", protocol: "udp" }],
-    definition: { services: [{ name: "luanti", image: "ghcr.io/luanti-org/luanti:5.14.0", ports: [{ container: 30000, protocol: "udp", field: "port", exposure: "network", label: "Game" }], volumes: [{ name: "data", path: "/var/lib/minetest" }] }] },
+    fields: [
+      { key: "game", label: "Game", type: "text", default: "Wuzzy/mineclone2", pattern: "^[A-Za-z0-9_.\\-]{1,50}/[a-z0-9_]{1,50}$", hint: "Author and name from content.luanti.org, downloaded on the first start. The default is VoxeLibre." },
+      { key: "port", label: "Port on this computer", type: "port", default: "30000", protocol: "udp" },
+    ],
+    definition: { services: [{
+      name: "luanti", image: "ghcr.io/luanti-org/luanti:5.18", env: { GAME: "{game}" }, entrypoint: ["sh", "-c"], command: [LUANTI_START],
+      ports: [{ container: 30000, protocol: "udp", field: "port", exposure: "network", label: "Game" }], volumes: [{ name: "data", path: "/var/lib/minetest" }], memoryMb: 1024,
+    }] },
   },
 ];
 

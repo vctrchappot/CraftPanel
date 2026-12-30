@@ -39,6 +39,19 @@ describe("read-only deployment diagnostics", () => {
     } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 
+  it("mentions applications only where they are set up", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "cp-doctor-"));
+    try {
+      const config = loadConfig({ CRAFTPANEL_DATA_DIR: root });
+      const engine = { connected: true, version: "29.1.0", architecture: "arm64", limits: true, hostFolders: [], problem: null, hint: null };
+      const about = async (e?: Parameters<typeof deploymentDiagnostics>[3]) => (await deploymentDiagnostics(config, undefined, undefined, e)).checks.filter((c) => c.id.startsWith("applications"));
+      expect(await about()).toEqual([]);
+      expect(await about(engine)).toEqual([expect.objectContaining({ id: "applications", status: "ok" })]);
+      expect(await about({ ...engine, limits: false })).toContainEqual(expect.objectContaining({ id: "applications-limits", status: "warning" }));
+      expect(await about({ ...engine, connected: false, problem: "Not running", hint: "Start it" })).toEqual([{ id: "applications", status: "warning", message: "Not running", hint: "Start it" }]);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+
   it("reports how the runtime keeps servers apart and within limits", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "cp-doctor-"));
     try {

@@ -22,19 +22,19 @@ describe("CI change areas", () => {
   });
 
   it("runs the installers when the API, its packages or the installers change", () => {
-    only(["apps/api/src/index.ts"], "app", "install", "service");
-    only(["packages/database/src/schema.ts"], "app", "install", "service");
+    only(["apps/api/src/index.ts"], "applications", "app", "install", "service");
+    only(["packages/database/src/schema.ts"], "applications", "app", "install", "service");
     only(["deploy/install-linux.sh"], "app", "install", "service");
     only(["scripts/release.mjs"], "app", "install", "service");
   });
 
   it("checks the plugin jar when the plugin or the jar changes", () => {
     only(["plugins/craftpanel-info/src/Main.java"], "app", "plugin");
-    only(["apps/api/assets/CraftPanelInfo.jar"], "app", "install", "service", "plugin");
+    only(["apps/api/assets/CraftPanelInfo.jar"], "applications", "app", "install", "service", "plugin");
   });
 
   it("runs every area when dependencies or CI itself change", () => {
-    const all = ["app", "install", "plugin", "service", "site"];
+    const all = ["app", "applications", "install", "plugin", "service", "site"];
     only(["pnpm-lock.yaml"], ...all.filter((a) => a !== "plugin"));
     only([".github/workflows/ci.yml"], ...all);
     only(["scripts/ci-changes.mjs"], ...all);
@@ -46,13 +46,19 @@ describe("CI change areas", () => {
     only(["scripts/real-tests/neoforge.mjs"], "app");
   });
 
+  it("runs the Docker checks for applications, not for the rest of the dashboard", () => {
+    only(["apps/web/src/components/applications/create.tsx"], "app", "applications");
+    only(["deploy/craftpanel-containers.service"], "app", "applications", "install", "service");
+    only(["scripts/real-tests/applications.mjs"], "app", "applications");
+  });
+
   it("runs the areas a manual run picked, whatever changed", () => {
-    expect(classify(["docs/ROADMAP.md"], { only: ["service", "site"] })).toEqual({ app: false, install: false, plugin: false, service: true, site: true });
-    expect(Object.values(classify([], { only: [] }))).toEqual([false, false, false, false, false]);
+    expect(classify(["docs/ROADMAP.md"], { only: ["service", "site"] })).toEqual({ app: false, applications: false, install: false, plugin: false, service: true, site: true });
+    expect(Object.values(classify([], { only: [] }))).toEqual([false, false, false, false, false, false]);
   });
 
   it("combines areas and runs everything when asked", () => {
     only(["apps/site/src/pages/index.astro", "apps/web/src/app/page.tsx"], "app", "site");
-    expect(Object.values(classify([], { all: true }))).toEqual([true, true, true, true, true]);
+    expect(Object.values(classify([], { all: true }))).toEqual([true, true, true, true, true, true]);
   });
 });

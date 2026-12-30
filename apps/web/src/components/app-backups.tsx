@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Download, Trash2 } from "lucide-react";
 import { Badge, Button, Callout, ConfirmDialog, Field, Input, Panel, Progress, Section, Skeleton, Switch } from "@craftpanel/ui";
 import { api, downloadUrl } from "@/lib/api";
-import { useAction } from "@/lib/queries";
+import { useAction, useApplicationsOn } from "@/lib/queries";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { AppBackupSchedules } from "./app-backup-schedules";
 
@@ -35,6 +35,7 @@ export function AppBackups() {
   });
   const create = useAction(() => api.post("/api/app-backups", { includeServers, includeBackupHistory, ...(encrypted ? { passphrase } : {}) }), { invalidate: [["app-backups"]], onSuccess: () => { setPassphrase(""); setConfirm(""); } });
   const remove = useAction((filename: string) => api.del(`/api/app-backups/${filename}`), { success: "Backup deleted", invalidate: [["app-backups"]] });
+  const applicationsOn = useApplicationsOn();
   const progress = q.data?.progress;
   const running = !!progress?.running || create.isPending;
   return (
@@ -55,6 +56,7 @@ export function AppBackups() {
         </div>
         <label className="flex items-center gap-2 text-[13px]"><Switch checked={includeBackupHistory} disabled={running} onCheckedChange={setIncludeBackupHistory} aria-label="Include earlier server backups" />Include earlier server backups</label>
         <label className="flex items-center gap-2 text-[13px]"><Switch checked={encrypted} disabled={running} onCheckedChange={(value) => { setEncrypted(value); setPassphrase(""); setConfirm(""); }} aria-label="Encrypt this CraftPanel backup" />Encrypt with a passphrase</label>
+        {applicationsOn && <p className="text-xs text-muted-foreground">Applications are included with their settings; their data comes along with server files and worlds. Their passwords and tokens are only in encrypted backups: without a passphrase you enter them again after a restore.</p>}
         {encrypted && <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Backup passphrase" htmlFor="app-backup-passphrase" help="At least 10 characters. It is not stored for manual backups."><Input id="app-backup-passphrase" type="password" autoComplete="new-password" minLength={10} maxLength={1024} value={passphrase} disabled={running} onChange={(e) => setPassphrase(e.target.value)} /></Field>
           <Field label="Confirm passphrase" htmlFor="app-backup-confirm" error={confirm && confirm !== passphrase ? "Passphrases do not match" : null}><Input id="app-backup-confirm" type="password" autoComplete="new-password" maxLength={1024} value={confirm} disabled={running} onChange={(e) => setConfirm(e.target.value)} /></Field>

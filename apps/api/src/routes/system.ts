@@ -224,7 +224,8 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get("/api/system/diagnostics", async (req) => {
     requirePermission(req, "app.configure");
     const identity = ctx.agent.identity;
-    return deploymentDiagnostics(ctx.config, { transportSecure: isSecureRequest(req, ctx.config) }, { connected: ctx.agent.connected, isolation: identity?.isolation, limits: identity?.limits });
+    const apps = await ctx.applications.state();
+    return deploymentDiagnostics(ctx.config, { transportSecure: isSecureRequest(req, ctx.config) }, { connected: ctx.agent.connected, isolation: identity?.isolation, limits: identity?.limits }, apps.enabled ? apps.engine : undefined);
   });
 
   app.get<{ Querystring: { refresh?: string } }>("/api/updates", async (req) => {

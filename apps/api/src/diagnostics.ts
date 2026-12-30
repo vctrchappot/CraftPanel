@@ -5,6 +5,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import type { IsolationStatus, LimitSupport } from "@craftpanel/server-runtime";
+import type { ApplicationsState } from "@craftpanel/shared";
 import type { AppConfig } from "./config";
 
 export interface DiagnosticCheck {
@@ -18,7 +19,7 @@ export interface DiagnosticCheck {
 export interface RuntimeFacts { connected: boolean; isolation?: IsolationStatus; limits?: LimitSupport; platform?: NodeJS.Platform }
 
 /** Read-only checks: no migrations, downloads, process changes or test files. */
-export async function deploymentDiagnostics(config: AppConfig, request?: { transportSecure: boolean }, runtime?: RuntimeFacts) {
+export async function deploymentDiagnostics(config: AppConfig, request?: { transportSecure: boolean }, runtime?: RuntimeFacts, containers?: ApplicationsState["engine"]) {
   const checks: DiagnosticCheck[] = [];
   const add = (id: string, status: DiagnosticCheck["status"], message: string, hint?: string) => checks.push({ id, status, message, ...(hint ? { hint } : {}) });
   add("listener", "ok", `Profile ${config.profile}; listener ${config.host}:${config.port}`);
@@ -86,6 +87,12 @@ export async function deploymentDiagnostics(config: AppConfig, request?: { trans
     add("database", absent ? "warning" : "error", absent ? "No database yet; first start initializes it" : "The database could not be checked", absent ? undefined : "Check access permissions and whether another operation holds the database lock.");
   }
   if (runtime) runtimeChecks(runtime, add);
+  // Optional: an installation without applications hears nothing about them.
+  if (containers?.connected) {
+    add("applications", "ok", `Applications: Docker ${containers.version} answers through the container service`);
+    if (!containers.limits) add("applications-limits", "warning", "Docker can't enforce memory, CPU and process limits for applications on this host", "Raspberry Pi OS needs cgroup_enable=memory in /boot/firmware/cmdline.txt, then a restart.");
+    if (containers.hostFolders.length) add("applications-folders", "ok", `Applications may use these folders of this computer: ${containers.hostFolders.join(", ")}`);
+  } else if (containers) add("applications", "warning", containers.problem ?? "The container service isn't connected", containers.hint ?? undefined);
   return { ok: !checks.some((c) => c.status === "error"), checks };
 }
 
