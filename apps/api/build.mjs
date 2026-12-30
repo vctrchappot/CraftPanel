@@ -41,6 +41,20 @@ await build({
   logLevel: "info",
 });
 
+// The container service of the optional Applications section. Its own bundle: the Minecraft runtime must not change with it.
+await build({
+  entryPoints: [path.join(here, "src/containers.ts")],
+  outfile: path.join(dist, "containers.js"),
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  target: "node22",
+  minify: true,
+  keepNames: true,
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  logLevel: "info",
+});
+
 await build({
   entryPoints: [path.join(here, "src/recovery-cli.ts")],
   outfile: path.join(dist, "recovery.js"),
