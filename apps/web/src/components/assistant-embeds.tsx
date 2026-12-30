@@ -3,15 +3,16 @@
 import * as React from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowUpRight, Archive, Gauge, SquareTerminal, Users } from "lucide-react";
+import { Activity, ArrowUpRight, Archive, Gauge, Package, SquareTerminal, Users } from "lucide-react";
 import { cn } from "@craftpanel/ui";
-import type { AssistantCard, AssistantEmbed as Embed, BackupInfo, ConsoleLine, ServerMetrics } from "@craftpanel/shared";
+import type { AssistantApplicationEmbed, AssistantCard, AssistantEmbed as Embed, AssistantServerEmbed, BackupInfo, ConsoleLine, ServerMetrics } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { formatBytes, formatDuration, timeAgo } from "@/lib/format";
-import { useServer } from "@/lib/queries";
-import { useServerStream } from "@/lib/realtime";
+import { useApplication, useServer } from "@/lib/queries";
+import { useApplicationStream, useServerStream } from "@/lib/realtime";
 import { PlayerAvatar } from "./server/player-parts";
-import { StatusBadge } from "./status";
+import { portText, publishedPortsOf } from "./applications/parts";
+import { ApplicationBadge, StatusBadge } from "./status";
 
 // Live cards the assistant puts into a conversation (its show_card tool). They read the same APIs and real-time
 // stream as the server pages, with the viewer's own access, so they show current numbers and keep updating.
@@ -25,6 +26,45 @@ const META: Record<AssistantCard, { label: string; icon: React.ReactNode; tab: s
 };
 
 export function AssistantEmbed({ embed }: { embed: Embed }) {
+  return embed.card === "application" ? <ApplicationCard embed={embed} /> : <ServerEmbed embed={embed} />;
+}
+
+function ApplicationCard({ embed }: { embed: AssistantApplicationEmbed }) {
+  const application = useApplication(embed.applicationId);
+  const { metrics } = useApplicationStream(embed.applicationId);
+  const a = application.data;
+  const ports = a ? publishedPortsOf(a.ports) : [];
+  return (
+    <figure className="overflow-hidden rounded-lg border border-border bg-surface text-[13px] shadow-xs">
+      <figcaption className="flex items-center gap-2 border-b border-border px-3 py-2">
+        <Package className="size-3.5 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 truncate font-medium">{a?.name ?? embed.name}</span>
+        <Link href={`/application/?id=${encodeURIComponent(embed.applicationId)}`} className="ml-auto flex items-center rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label={`Open ${embed.name}`} title={`Open ${embed.name}`}>
+          <ArrowUpRight className="size-3.5" />
+        </Link>
+      </figcaption>
+      <div className="px-3 py-2.5">
+        {application.error ? (
+          <p className="text-xs text-muted-foreground">This application is no longer available.</p>
+        ) : !a ? (
+          <div className="h-12 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+        ) : (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-4">
+              <Stat label="State" value={<ApplicationBadge status={a.status} />} />
+              <Stat label="CPU" value={metrics?.cpuPercent != null ? `${metrics.cpuPercent.toFixed(0)} %` : "—"} />
+              <Stat label="Memory" value={metrics?.memoryBytes != null ? formatBytes(metrics.memoryBytes) : "—"} hint={metrics?.memoryLimitBytes ? `of ${formatBytes(metrics.memoryLimitBytes, 0)}` : undefined} />
+              <Stat label={ports.length === 1 ? "Port" : "Ports"} value={ports.map(portText).join(", ") || "—"} />
+            </div>
+            {(a.statusDetail || a.lastError) && <p className="break-words text-xs text-destructive">{a.statusDetail ?? a.lastError}</p>}
+          </div>
+        )}
+      </div>
+    </figure>
+  );
+}
+
+function ServerEmbed({ embed }: { embed: AssistantServerEmbed }) {
   const server = useServer(embed.serverId);
   const s = server.data;
   const meta = META[embed.card];

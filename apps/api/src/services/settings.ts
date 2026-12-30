@@ -1,6 +1,6 @@
 import { appSettings, eq, type Database } from "@craftpanel/database";
 import type { AccessPolicy, SshKey, VpsConfig } from "@craftpanel/network";
-import { ASSISTANT_DEFAULTS, NOTIFICATION_CATEGORIES, type AssistantSettings, type NotificationCategory, type Role } from "@craftpanel/shared";
+import { ASSISTANT_DEFAULTS, withAssistantDefaults, NOTIFICATION_CATEGORIES, type AssistantSettings, type NotificationCategory, type Role } from "@craftpanel/shared";
 
 export interface EmailSettings {
   enabled: boolean;
@@ -127,7 +127,7 @@ export class SettingsService {
       // The webhook URL is itself the credential.
       notifyDiscordWebhook: s.notifyDiscordWebhook ? REDACTED : "",
       notifyEmail: { ...s.notifyEmail, password: s.notifyEmail.password ? REDACTED : "" },
-      assistant: { ...ASSISTANT_DEFAULTS, ...s.assistant, apiKey: s.assistant?.apiKey ? REDACTED : "" },
+      assistant: { ...withAssistantDefaults(s.assistant), apiKey: s.assistant?.apiKey ? REDACTED : "" },
     };
   }
 }

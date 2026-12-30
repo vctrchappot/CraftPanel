@@ -330,7 +330,7 @@ export class DockerEngine implements ContainerEngine {
   async followLogs(id: string, tail: number, onLine: (line: EngineLogLine) => void, signal: AbortSignal) {
     assertId(id);
     const following = new Set<string>();
-    const last = new Map<string, string>(); // per container, Docker's own time of the last line
+    const last = new Map<string, string>(); // per container, Docker's own time of the newest line
     let first = true;
     // Containers come and go with restarts and updates; look for ones not followed yet.
     while (!signal.aborted) {
@@ -339,9 +339,9 @@ export class DockerEngine implements ContainerEngine {
         following.add(c.Id);
         const since = last.get(c.Id);
         void this.logStream(c, since ? { since: dockerTime(since) } : { tail: first ? Math.min(Math.max(Math.floor(tail), 0), 5000) : "all" }, signal, (ts, line) => {
-          const seen = last.get(c.Id);
-          if (seen && ts <= seen) return;
-          last.set(c.Id, ts);
+          // Only lines from before this stream can be repeats: within it, stdout and stderr may arrive slightly out of order.
+          if (since && ts <= since) return;
+          if (ts > (last.get(c.Id) ?? "")) last.set(c.Id, ts);
           onLine(line);
         }).catch(() => undefined).finally(() => following.delete(c.Id));
       }

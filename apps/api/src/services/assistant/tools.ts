@@ -8,49 +8,19 @@ import {
   isSecretKey,
   playerNameSchema,
   scheduleSchema,
-  type AssistantEmbed,
-  type AssistantRisk,
   type AssistantToolGroup,
   type Permission,
 } from "@craftpanel/shared";
 import { consoleFor } from "../../hub";
 import { guardManaged, isManagedFile } from "../managed-files";
-import type { SessionUser } from "../../auth/sessions";
-import type { AppContext } from "../../context";
-import type { Actor } from "../activity";
 import type { ServerRow } from "../servers";
+import { APPLICATION_TOOLS } from "./application-tools";
 import type { ToolSpec } from "./llm";
+import { tool, type PreparedCall, type ToolDef, type ToolEnv } from "./tool";
 
 // The assistant's tools. Each one names the permission it needs on the server it touches and how risky it is;
 // the conversation checks both with the asking user's own access before anything runs, and the services do the
 // work exactly as the dashboard's routes would (including their audit entries).
-
-export interface ToolEnv {
-  ctx: AppContext;
-  user: SessionUser;
-  actor: Actor;
-  /** The server the user had open, used when the model leaves `server` out. */
-  defaultServerId: string | null;
-}
-
-export interface PreparedCall {
-  title: string;
-  risk: AssistantRisk;
-  run: () => Promise<unknown>;
-  /** A live card the dashboard draws for this call. */
-  embed?: AssistantEmbed;
-}
-
-interface ToolDef<S extends z.ZodType = z.ZodType> {
-  name: string;
-  group: AssistantToolGroup;
-  description: string;
-  input: S;
-  /** Checks access and describes the call; throws AppError when the user may not do it. */
-  prepare: (input: z.output<S>, env: ToolEnv) => Promise<PreparedCall>;
-}
-
-const tool = <S extends z.ZodType>(def: ToolDef<S>): ToolDef => def as unknown as ToolDef;
 
 const serverField = z
   .string()
@@ -516,6 +486,7 @@ const TOOLS: ToolDef[] = [
   }),
 ];
 
+TOOLS.push(...APPLICATION_TOOLS);
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
@@ -537,4 +508,34 @@ export async function prepareCall(name: string, rawInput: unknown, allowed: Assi
   const parsed = def.input.safeParse(rawInput ?? {});
   if (!parsed.success) throw new AppError(400, "validation_error", `Invalid input: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
   return def.prepare(parsed.data, env);
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** What a finished call found out, in a few words for the line the user sees. */
+export function briefResult(name: string, out: unknown): string | undefined {
+  const o = (out && typeof out === "object" ? out : {}) as Record<string, any>;
+  const n = Array.isArray(out) ? out.length : 0;
+  switch (name) {
+    case "list_servers": return count(n, "server");
+    case "server_status": {
+      const tps = o.metrics?.tps;
+      return [o.status, typeof tps === "number" && `TPS ${tps.toFixed(1)}`].filter(Boolean).join(" · ") || undefined;
+    }
+    case "read_console":
+    case "read_application_logs": return count(n, "line");
+    case "list_players": return `${o.online?.length ?? 0} online`;
+    case "list_plugins": return count(n, "add-on");
+    case "search_plugins": return count(n, "result");
+    case "list_backups":
+    case "list_application_backups": return count(n, "backup");
+    case "list_schedules": return count(n, "task");
+    case "list_files": return count(n, "entry", "entries");
+    case "list_applications": return count(o.applications?.length ?? 0, "application");
+    case "list_application_templates": return count(n, "template");
+    case "application_status":
+    case "application_power": return o.status;
+    case "check_application_updates": return o.updateAvailable ? "update available" : "up to date";
+    default: return undefined;
+  }
 }

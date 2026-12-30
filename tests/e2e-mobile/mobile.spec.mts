@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { devices, expect, test, type Page } from "@playwright/test";
+import { scriptedModel } from "./model.mts";
 
 // Every page, tab, menu and dialog of the dashboard on phones, with a real Minecraft server and an application behind it.
 // Nothing may stick out of the screen, no field may make iOS zoom in, and everything must be big enough for a finger.
@@ -15,8 +16,9 @@ const LONG = "Friends & Family Survival with a long name 2026";
 // Release lines before connected platforms have no mock; there the pages of an application are left out.
 const platforms = new URL("../../packages/workloads/src/testing.ts", import.meta.url);
 const mock = fs.existsSync(platforms) ? new ((await import(platforms.href)) as typeof import("../../packages/workloads/src/testing")).OrbitMock({ stepMs: 50 }) : null;
-test.beforeAll(async () => { await mock?.listen(); });
-test.afterAll(async () => { await mock?.close(); });
+let model: Awaited<ReturnType<typeof scriptedModel>>;
+test.beforeAll(async () => { await mock?.listen(); model = await scriptedModel(); });
+test.afterAll(async () => { await mock?.close(); await model.close(); });
 
 /** Runs in the page: what is wrong on this screen. */
 function inspect(): string[] {
@@ -222,6 +224,37 @@ test("nothing is cut off, too small or zooms on a phone", async ({ page, browser
     await p.getByRole("button", { name: "Toggle navigation" }).click();
     await p.waitForTimeout(300);
     await check("navigation");
+
+    // The assistant last: once it is on, its panel is part of every page.
+    await call("PUT", "/api/assistant/settings", { ...(await call("GET", "/api/assistant/settings")), enabled: true, provider: "openai-compatible", model: "scripted", baseUrl: model.url, apiKey: "" });
+    constant.clear();
+    await p.goto(`/server/?id=${id}`);
+    await p.getByRole("main").waitFor();
+    const panel = p.getByRole("dialog", { name: "AI assistant" });
+    await p.getByRole("banner").getByRole("button", { name: /^Ask the/ }).click();
+    await expect(panel).toBeInViewport({ ratio: 0.99 });
+    await check("assistant");
+    const ask = async (text: string) => { await panel.getByLabel("Message to the assistant").fill(text); await panel.getByRole("button", { name: "Send" }).click(); };
+    await ask("What runs here?");
+    await expect(panel.getByRole("table")).toBeVisible({ timeout: 20_000 });
+    await expect(panel.getByText("Copy answer").first()).toBeVisible();
+    await expect(panel.getByRole("columnheader", { name: "Memory" })).toBeVisible();
+    await expect(panel.getByText("|")).toHaveCount(0);
+    await check("assistant answer");
+    await panel.getByRole("button", { name: /^Thought/ }).first().click();
+    await panel.getByRole("button", { name: /^List servers/ }).click();
+    await expect(panel.getByText(`name: ${LONG}`)).toBeVisible();
+    await check("assistant steps");
+    await ask("Why so slow?");
+    // Thoughts are read while they come, and the panel stays at its end.
+    await expect(panel.getByText("compare the numbers")).toBeInViewport({ timeout: 10_000 });
+    await expect(panel.getByText("It is fine.")).toBeInViewport({ timeout: 10_000 });
+    await expect(panel.getByText("compare the numbers")).not.toBeInViewport();
+    await ask("Please restart it");
+    await expect(panel.getByRole("button", { name: "Approve" })).toBeInViewport({ timeout: 10_000 });
+    await check("assistant approval");
+    await panel.getByRole("button", { name: "Decline" }).click();
+    await expect(panel.getByText("Done, it restarts now.")).toBeVisible({ timeout: 10_000 });
     await context.clearCookies();
     await p.goto("/login/");
     await p.getByLabel("Username").waitFor();

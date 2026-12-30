@@ -226,7 +226,7 @@
   0%, 70%, 100% { opacity: 0.3; transform: translateY(0); }
   35% { opacity: 1; transform: translateY(-2px); }
 }
-.cp-writing > :last-child:not(ul, ol, pre)::after,
+.cp-writing > :last-child:not(ul, ol, [data-block])::after,
 .cp-writing > :is(ul, ol):last-child > li:last-child::after {
   content: "";
   display: inline-block;

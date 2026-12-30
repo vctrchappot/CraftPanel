@@ -81,10 +81,30 @@ describe.skipIf(process.platform === "win32")("container service", () => {
     await new Promise((r) => server.once("listening", r));
     await expect(new DockerEngine({ socket, instance: "t" }).info()).rejects.toMatchObject({ code: "too_old" });
   });
+
+  it("shows every log line once, also when stdout and stderr arrive out of order", async () => {
+    const socket = path.join(await dir(), "d.sock");
+    const at = (n: number) => `2026-01-01T00:00:00.00000000${n}Z`;
+    let streams = 0;
+    const server = http.createServer((req, res) => {
+      if (!req.url!.includes("/logs")) return res.end(JSON.stringify([{ Id: "c1", State: "running", Labels: {} }]));
+      // The second stream starts where the first one ended, and Docker repeats the line of that moment.
+      if (!streams++) return res.end(Buffer.concat([frame(1, `${at(1)} one\n`), frame(1, `${at(3)} three\n`), frame(2, `${at(2)} two\n`), frame(2, `${at(3)} too\n`)]));
+      res.write(Buffer.concat([frame(1, `${at(3)} three\n`), frame(1, `${at(4)} four\n`)]));
+    }).listen(socket);
+    close.push(() => new Promise((r) => { server.closeAllConnections(); server.close(r); }));
+    await new Promise((r) => server.once("listening", r));
+    const lines: string[] = [];
+    const stop = new AbortController();
+    const following = new DockerEngine({ socket, instance: "t" }).followLogs("abcdefabcdef", 100, (l) => lines.push(l.text), stop.signal);
+    await expect.poll(() => lines, { timeout: 10_000 }).toEqual(["one", "three", "two", "too", "four"]);
+    stop.abort(); await following;
+  });
 });
 
+const frame = (kind: number, text: string) => { const b = Buffer.from(text); const h = Buffer.alloc(8); h[0] = kind; h.writeUInt32BE(b.length, 4); return Buffer.concat([h, b]); };
+
 it("takes Docker's log stream apart wherever it is cut", async () => {
-  const frame = (kind: number, text: string) => { const b = Buffer.from(text); const h = Buffer.alloc(8); h[0] = kind; h.writeUInt32BE(b.length, 4); return Buffer.concat([h, b]); };
   const all = Buffer.concat([frame(1, "one\ntw"), frame(2, "err ü\n"), frame(1, "o\nlast")]);
   for (const size of [1, 5, 1000]) {
     const chunks = Array.from({ length: Math.ceil(all.length / size) }, (_, i) => all.subarray(i * size, (i + 1) * size));

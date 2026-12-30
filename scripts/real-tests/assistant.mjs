@@ -23,7 +23,7 @@ const model = http.createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     const { messages, tools } = JSON.parse(body);
-    seen.push({ messages, tools: tools.map((t) => t.function.name) });
+    seen.push({ messages, tools: (tools ?? []).map((t) => t.function.name) });
     const last = messages.at(-1);
     const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
     const call = (name, args) => ({ choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls: [{ id: `call_${seen.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] } }] });
@@ -46,7 +46,7 @@ await new Promise((r) => model.listen(modelPort, "127.0.0.1", r));
 await c.signIn();
 await c.call("PUT", "/api/assistant/settings", {
   enabled: true, provider: "openai-compatible", model: "scripted", baseUrl: `http://127.0.0.1:${modelPort}/v1`, apiKey: "",
-  approval: "always", toolGroups: ["servers", "console", "players", "plugins", "backups", "schedules", "settings"], minRole: "operator", maxSteps: 6, instructions: "",
+  approval: "always", showThoughts: true, toolGroups: ["servers", "applications", "console", "players", "plugins", "backups", "schedules", "settings"], minRole: "operator", maxSteps: 6, instructions: "",
 });
 const test = await c.call("POST", "/api/assistant/settings/test", (await c.call("GET", "/api/assistant/settings")));
 ok(test.ok, `connection test answers (${test.reply})`);
@@ -67,9 +67,9 @@ const ask = async (message, conversationId) => settle((await c.call("POST", "/ap
 const lastTool = (v) => v.items.filter((i) => i.kind === "tool").at(-1);
 
 let v = await ask("What's the status of this server?");
-ok(lastTool(v)?.state === "done" && /"status":"running"/.test(lastTool(v).result ?? ""), `status is read without approval (${lastTool(v)?.state})`);
+ok(lastTool(v)?.state === "done" && /^status: running$/m.test(lastTool(v).result ?? ""), `status is read without approval (${lastTool(v)?.state})`);
 ok(/^Done/.test(v.items.at(-1).text ?? ""), "the model gets the result and answers");
-ok(!seen[0].tools.includes("write_file"), "file tools are not offered when switched off");
+ok(!seen.find((x) => x.tools.length).tools.includes("write_file"), "file tools are not offered when switched off");
 
 v = await ask("Who is online?", v.id);
 ok(v.status === "awaiting" && lastTool(v).state === "waiting" && lastTool(v).title === 'Run "list" on assistant', `a console command waits for approval (${v.status})`);

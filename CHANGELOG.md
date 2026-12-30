@@ -8,6 +8,15 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ### Added
 - Applications can run on a connected platform instead of this computer, starting with Orbit (Settings → Applications → Platforms). Choose where an application runs when you create it; the platform looks after it, with its own approvals, backups, updates and addresses, and keeps it running while CraftPanel is off. Entirely optional: applications on this computer work as before, and a platform needs no Docker here.
+- The AI assistant works with applications as well: it lists them, reads their state and logs, starts, stops and restarts them, creates one from a template, changes settings, installs updates and makes backups, with your permissions and approval like everywhere else. A new switch under Settings → AI assistant → What it may do turns this off; it is off if you had already changed that selection. Stored passwords are never sent to the model, and it can't delete or restore anything.
+- See what the assistant is doing: every step appears as it happens, with its result in a few words and how long it took, and folds into one line afterwards. Models that share their reasoning show it as "Thought", to unfold when you want to read it. The owner can turn that off for everybody (Settings → AI assistant → Show thoughts).
+- The assistant's tables, nested lists and code blocks are formatted, code can be copied, and links open.
+
+### Changed
+- The assistant tells Minecraft servers and applications apart, answers in plain words instead of naming its internal tools, and stays at the newest line while it writes.
+
+### Fixed
+- An application's live log could leave out a line when normal and error output came at the same moment.
 
 ## 1.5.1 – 2026-12-30
 
