@@ -24,6 +24,7 @@ pnpm test             # Vitest, no network
 pnpm build            # → apps/api/dist (self-contained: bundle, migrations, assets, web)
 pnpm start            # or start:lan / start:proxy / start:headless
 pnpm test:e2e         # Playwright, real Minecraft download + run (npx playwright install chromium once)
+E2E_MOBILE=1 pnpm test:e2e  # every dashboard page on phones (E2E_BROWSER=webkit: what iPhones use; npx playwright install webkit once)
 pnpm test:site        # build the website, open every page at 390 and 1440 px (console errors, overflow, reveals)
 pnpm db:generate      # after changing packages/database/src/schema.ts; commit the generated migration
 node scripts/build-info-plugin.mjs [--check]   # rebuild the /craftpanel plugin jar (needs JDK 17+, JAVA_HOME)

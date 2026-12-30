@@ -16,13 +16,15 @@ export default defineConfig({
   } : {}),
   // A connected platform, played by a mock that is checked against its contract: needs no Docker, only the network.
   ...(process.env.E2E_PLATFORMS ? { testDir: "tests/e2e-platforms" } : {}),
-  outputDir: process.env.E2E_PLATFORMS ? "test-results/playwright-platforms" : process.env.E2E_APPLICATIONS ? "test-results/playwright-applications" : "test-results/playwright",
+  // Every page on phones, with a real server and the platform mock. E2E_BROWSER=webkit checks what iPhones use.
+  ...(process.env.E2E_MOBILE ? { testDir: "tests/e2e-mobile" } : {}),
+  outputDir: process.env.E2E_MOBILE ? `test-results/playwright-mobile-${process.env.E2E_BROWSER ?? "chromium"}` : process.env.E2E_PLATFORMS ? "test-results/playwright-platforms" : process.env.E2E_APPLICATIONS ? "test-results/playwright-applications" : "test-results/playwright",
   timeout: 15 * 60 * 1000,
   expect: { timeout: 15_000 },
   fullyParallel: !!process.env.E2E_APPLICATIONS,
   workers: process.env.E2E_APPLICATIONS ? 3 : 1,
   reporter: [["list"]],
-  use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1440, height: 900 }, trace: "retain-on-failure" },
+  use: { browserName: process.env.E2E_BROWSER === "webkit" ? "webkit" : "chromium", baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1440, height: 900 }, trace: "retain-on-failure" },
   webServer: [{
     command: "node apps/api/dist/runtime.js",
     wait: { stdout: /runtime protocol 1 ready/ },
