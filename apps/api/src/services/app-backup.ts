@@ -249,11 +249,11 @@ export class AppBackupService {
         done++;
       }
       const apps = await this.applications.service.rows();
+      // Only inside encryption: with the key, the values in the database are readable.
+      if (options.passphrase) await fsp.copyFile(this.applications.service.box.file, path.join(staging, "config", APPLICATIONS_KEY)).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") throw err; });
       if (apps.length) {
         manifest.applications = [];
         await fsp.mkdir(path.join(staging, "applications"));
-        // Only inside encryption: with the key, the values in the database are readable.
-        if (options.passphrase) await fsp.copyFile(this.applications.service.box.file, path.join(staging, "config", APPLICATIONS_KEY)).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") throw err; });
         for (const app of apps) {
           let archive: string | null = null;
           if (includeServers && app.revisionId) {

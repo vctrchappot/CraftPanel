@@ -162,18 +162,23 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
         }
         if (tableExists(db, "applications")) {
           // Containers and volumes stayed on the old computer. The first start here takes the data from the backup.
-          db.exec("UPDATE applications SET desired_running = 0, last_status = 'stopped', volumes = '{}', revision_id = NULL, updates = '{}', last_error = NULL");
+          db.exec("UPDATE applications SET desired_running = 0, last_status = 'stopped', volumes = '{}', revision_id = NULL, updates = '{}', last_error = NULL WHERE host_id = 'local'");
           db.exec("DELETE FROM application_backups");
           db.exec("DELETE FROM application_tunnels");
           db.exec("DELETE FROM application_metric_buckets");
-          db.exec("UPDATE application_revisions SET state = 'replaced' WHERE state IN ('active', 'deploying')");
-          const apps = db.prepare("SELECT id, name FROM applications").all() as { id: string; name: string }[];
+          db.exec("UPDATE application_revisions SET state = 'replaced' WHERE state IN ('active', 'deploying') AND application_id IN (SELECT id FROM applications WHERE host_id = 'local')");
+          const apps = db.prepare("SELECT id, name FROM applications WHERE host_id = 'local'").all() as { id: string; name: string }[];
           if (apps.length) notes.push(`${apps.length} hosted application(s) are set up but stopped. Start them once Docker is installed here; their internet access is switched off.`);
           for (const entry of applicationArchives) {
             const app = apps.find((a) => a.id === entry.id);
             if (!app) throw new Error("The backup's applications do not match the database");
             db.prepare("INSERT INTO application_backups (id, application_id, filename, storage_key, kind, status, note, created_at, completed_at) VALUES (?, ?, ?, ?, 'craftpanel', 'completed', ?, ?, ?)")
               .run(entry.backupId, entry.id, "craftpanel-backup.zip", `applications/${entry.id}/${entry.backupId}.zip`, app.name, Date.now(), Date.now());
+          }
+          if (tableExists(db, "application_hosts")) {
+            // They went on running there. Only one CraftPanel should look after them, so somebody has to say that it is this one.
+            const hosts = db.prepare("UPDATE application_hosts SET paused = 1").run().changes as number;
+            if (hosts > 0) notes.push(`${hosts === 1 ? "The connection to a platform is" : `The connections to ${hosts} platforms are`} paused; the applications there are unchanged. Resume it under Settings → Applications once the old CraftPanel is off${hasKey ? "" : ", and enter its credential again"}.`);
           }
           if (!hasKey) {
             db.exec("DELETE FROM registries");

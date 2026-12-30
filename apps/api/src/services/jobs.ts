@@ -37,7 +37,7 @@ export interface JobSpec {
  * job is marked interrupted with `hint`.
  */
 export interface JobRecovery {
-  hint: string;
+  hint: string | ((job: JobInfo) => Promise<string>);
   resume?: (job: JobInfo) => Promise<boolean>;
   /** Removes what an interrupted job of this kind left behind (runs before it is marked interrupted). */
   cleanup?: (job: JobInfo) => Promise<void>;
@@ -168,7 +168,8 @@ export class JobService {
     }
   }
 
-  private async interrupt(job: JobInfo, hint: string) {
+  private async interrupt(job: JobInfo, say: JobRecovery["hint"]) {
+    const hint = typeof say === "string" ? say : await say(job);
     await this.recoveries.get(job.kind)?.cleanup?.(job).catch(() => undefined);
     const t = this.now();
     const info: JobInfo = { ...job, state: "interrupted", error: "CraftPanel stopped while this was running", hint, updatedAt: t, finishedAt: t };
