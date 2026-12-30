@@ -157,7 +157,7 @@ export interface WorkloadProvider {
   saveRegistry(nodeId: string, login: { host: string; username: string; password: string }): Promise<void>;
 }
 
-/** Where a platform is and how to sign in. `ca` is a certificate to trust besides the usual authorities. */
+/** Where a platform is and how to sign in. `ca` is the certificate of its own authority, trusted instead of the usual ones. */
 export interface ConnectionSettings { url: string; credential: string; ca: string | null }
 
 /** A kind of platform CraftPanel can connect to. */

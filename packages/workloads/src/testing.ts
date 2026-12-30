@@ -64,6 +64,8 @@ export class OrbitMock {
   blueprints = new Map<string, Blueprint>();
   workloads = new Map<string, Stored>();
   registries = new Map<string, { host: string; username: string; password: string }>();
+  /** Registries that show their images only to who has signed in on that node. */
+  privateRegistries = new Set<string>();
   /** Digests that never become healthy. */
   broken = new Set<string>();
   /** The next answers of an operation: an error code, or "lost" for work that is done without an answer. */
@@ -209,9 +211,12 @@ export class OrbitMock {
       }
       case "listNodes": return [200, { nodes: this.nodes }];
       case "findPlacements": {
-        if (!this.blueprints.has((body as { blueprint_id: string }).blueprint_id)) throw new Refusal("not_found", "This blueprint does not exist");
-        const best = this.nodes.find((n) => n.status === "ready");
-        return [200, { placements: this.nodes.map((n) => ({ node_id: n.id, node_name: n.name, fits: n.status === "ready", recommended: n === best, ...(n.status === "ready" ? {} : { reason: "The node is offline" }) })) }];
+        const spec = this.blueprints.get((body as { blueprint_id: string }).blueprint_id)?.spec;
+        if (!spec) throw new Refusal("not_found", "This blueprint does not exist");
+        const hidden = (n: Node) => spec.containers.map((c) => c.image.split("/")[0]!).find((h) => this.privateRegistries.has(h) && !this.registries.has(`${n.id}/${h}`));
+        const reason = (n: Node) => (n.status !== "ready" ? "The node is offline" : hidden(n) ? `${hidden(n)}: The image was not found` : null);
+        const best = this.nodes.find((n) => !reason(n));
+        return [200, { placements: this.nodes.map((n) => ({ node_id: n.id, node_name: n.name, fits: !reason(n), recommended: n === best, ...(reason(n) ? { reason: reason(n) } : {}) })) }];
       }
       case "listBlueprints": return [200, { blueprints: [...this.blueprints.values()], next_cursor: null }];
       case "proposeBlueprint": {

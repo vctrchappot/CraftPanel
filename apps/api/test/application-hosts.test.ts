@@ -160,8 +160,11 @@ describe("applications on a platform", () => {
     expect((await detail(id)).statusDetail).toBe("It ended with code 137");
     await expect.poll(() => sent.some((m) => m.type === "event" && m.event.kind === "application.failed" && m.event.applicationId === id)).toBe(true);
     mock.workloads.delete(w.workload.id);
-    await expect.poll(async () => (await detail(id)).statusDetail).toMatch(/no longer exists/);
-    expect((await call("admin", "DELETE", `/applications/${id}`)).status).toBe(204);
+    await expect.poll(async () => (await detail(id)).statusDetail).toMatch(/doesn't show it any more/);
+    // It may still be there, out of sight: nothing is said to be deleted.
+    expect((await detail(id)).status).toBe("unknown");
+    expect((await call("admin", "DELETE", `/applications/${id}`)).body.error.hint).toMatch(/only from CraftPanel/);
+    expect((await call("admin", "DELETE", `/applications/${id}?forget=1`)).status).toBe(204);
   });
 
   it("changes settings after approval while the old ones go on, and values without one", async () => {
@@ -198,7 +201,7 @@ describe("applications on a platform", () => {
     mock.broken.add(registry.digest("demo:1"));
     await call("admin", "POST", `/applications/${id}/update`);
     mock.approveAll();
-    await expect.poll(async () => (await detail(id)).lastError).toMatch(/new version didn't work.*previous version runs again/);
+    await expect.poll(async () => (await detail(id)).lastError).toMatch(/.*previous version runs again/);
     await idle(id);
     expect(await detail(id)).toMatchObject({ status: "running", revision: { number: 2 } });
     const versions = (await call("admin", "GET", `/applications/${id}/versions`)).body;
@@ -229,6 +232,8 @@ describe("applications on a platform", () => {
   });
 
   it("takes the sign-in for a private registry to the node first", async () => {
+    // Until then the node doesn't see the image and seems not to fit.
+    mock.privateRegistries.add("ghcr.io");
     await call("owner", "POST", "/applications/registries", { host: "ghcr.io", username: "me", token: "ghp_secret" });
     const id = await make("Private", { image: "ghcr.io/me/app:1" });
     expect(mock.registries.get("dev_1/ghcr.io")).toMatchObject({ username: "me", password: "ghp_secret" });

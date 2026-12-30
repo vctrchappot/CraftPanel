@@ -459,7 +459,7 @@ export const applicationHosts = sqliteTable("application_hosts", {
   url: text("url").notNull(),
   /** Encrypted, never sent back to the browser. */
   credential: text("credential").notNull(),
-  /** Certificate to trust besides the usual authorities. */
+  /** Certificate of its own authority, trusted instead of the usual ones. */
   ca: text("ca"),
   /** Nothing is sent to it while this is on. */
   paused: integer("paused", { mode: "boolean" }).notNull().default(false),

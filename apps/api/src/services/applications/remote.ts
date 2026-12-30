@@ -27,6 +27,8 @@ const STATUS: Record<WorkloadPhase, ApplicationStatus> = { working: "deploying",
 const MOVING: WorkloadPhase[] = ["working", "starting", "stopping"];
 const reference = (id: string) => `craftpanel/${id}`;
 const actorNamed = (username: string | null): Actor => ({ id: null, username });
+/** What went wrong and why, in one text: it is read long after it happened. */
+const told = (err: Error & { hint?: string }) => (err.hint ? `${err.message.replace(/\.$/, "")}. ${err.hint}` : err.message);
 const pendingOf = (p: Placement) => (p.pending ? (JSON.parse(p.pending) as Pending) : null);
 
 /**
@@ -82,7 +84,8 @@ export class RemoteApplications implements ApplicationBackend {
     const c = this.connection(e);
     if (!c?.connected) return { status: "unknown", detail: `No connection to ${host}` };
     const w = this.live(e);
-    if (!w) return { status: "failed", detail: `It no longer exists on ${host}` };
+    // Deleted there, or on a node that the credential may no longer see: not known, so not claimed.
+    if (!w) return { status: "unknown", detail: `${host} doesn't show it any more. It was deleted there, or CraftPanel may no longer see its node` };
     return { status: STATUS[w.phase], detail: w.phase === "running" ? null : w.message };
   }
 
@@ -237,7 +240,7 @@ export class RemoteApplications implements ApplicationBackend {
 
   /** True once it runs; throws when it won't. */
   private readonly up = (after: number) => (w: RemoteWorkload | undefined): boolean => {
-    if (!w) throw new WorkloadError("not_found", "The platform no longer has this application");
+    if (!w) throw new WorkloadError("not_found", "The platform doesn't show this application any more");
     if (w.revision < after || !w.confirmed || MOVING.includes(w.phase)) return false;
     if (w.phase === "failed" || w.phase === "unhealthy") throw this.failure(w);
     return w.phase === "running";
@@ -300,9 +303,20 @@ export class RemoteApplications implements ApplicationBackend {
   private async signIn(c: HostConnection, p: Pending, nodeId: string | null): Promise<string | null> {
     const logins = new Map((await Promise.all(Object.keys(p.images).map((i) => this.local.auth(i)))).flatMap((l) => (l ? [[l.host, l]] : [])));
     if (!logins.size || !c.has("registries")) return nodeId;
-    const node = nodeId ?? (await c.provider.bestNode(p.proposalId));
-    for (const l of logins.values()) await c.provider.saveRegistry(node, l);
-    return node;
+    const save = async (node: string) => { for (const l of logins.values()) await c.provider.saveRegistry(node, l); return node; };
+    if (nodeId) return save(nodeId);
+    // A node can't see a private image before it has the sign-in, so it may only seem not to fit. One after the other,
+    // so that the sign-in reaches no more nodes than necessary.
+    let refused: unknown;
+    try { return await save(await c.provider.bestNode(p.proposalId)); }
+    catch (err) { if (!(err instanceof WorkloadError) || err.kind !== "quota") throw err; refused = err; }
+    const nodes = (await c.provider.nodes()).filter((n) => n.online && !n.problem).sort((a, b) => (b.memoryFreeBytes ?? 0) - (a.memoryFreeBytes ?? 0));
+    for (const n of nodes) {
+      await save(n.id);
+      try { return await c.provider.bestNode(p.proposalId); }
+      catch (err) { if (!(err instanceof WorkloadError) || err.kind !== "quota") throw err; refused = err; }
+    }
+    throw refused;
   }
 
   private async apply(e: Entry, c: HostConnection, p: Pending): Promise<void> {
@@ -315,7 +329,7 @@ export class RemoteApplications implements ApplicationBackend {
           job.progress(`Sending it to ${c.row.name}`);
           const secrets = await this.waitingSecrets(row.id);
           const now = e.place.workloadId ? await c.provider.get(e.place.workloadId) : null;
-          if (e.place.workloadId && !now) throw new WorkloadError("not_found", `It no longer exists on ${c.row.name}`);
+          if (e.place.workloadId && !now) throw new WorkloadError("not_found", `${c.row.name} doesn't show it any more`);
           const node = await this.signIn(c, p, now?.nodeId ?? e.place.nodeId);
           const w = !now ? await c.provider.create({ reference: reference(row.id), name: row.name, proposalId: p.proposalId, nodeId: node, secrets })
             : now.proposalId === p.proposalId ? (Object.keys(secrets).length ? await c.provider.setSecrets(now, secrets) : now)
@@ -328,7 +342,7 @@ export class RemoteApplications implements ApplicationBackend {
         }
         const settled = this.up(p.revision ?? 0);
         await this.settle(c, e.place.workloadId!, job, (w) => {
-          if (p.kind === "update" && w && !w.update.running && w.confirmed && w.proposalId !== p.proposalId && w.update.last && !w.update.last.succeeded) throw new WorkloadError("failed", `The new version didn't work${w.update.last.message ? `: ${w.update.last.message}` : ""}. The previous version runs again`);
+          if (p.kind === "update" && w && !w.update.running && w.confirmed && w.proposalId !== p.proposalId && w.update.last && !w.update.last.succeeded) throw new WorkloadError("failed", `${(w.update.last.message ?? "The new version didn't work").replace(/\.$/, "")}. The previous version runs again`);
           return !w?.update.running && settled(w);
         });
         this.retries.delete(row.id);
@@ -344,7 +358,7 @@ export class RemoteApplications implements ApplicationBackend {
           throw err;
         }
         this.retries.delete(row.id);
-        await this.commit(e, p, err.message);
+        await this.commit(e, p, told(err));
         await this.activity.event(null, "application.deploy_failed", `${title} failed: ${err.message}`, { level: "error", actor, applicationId: row.id });
         throw err;
       }
@@ -435,8 +449,8 @@ export class RemoteApplications implements ApplicationBackend {
         await fn(await this.workload(e, c), job);
         await this.local.save(e.row.id, { lastError: null });
       } catch (raw) {
-        const err = asHostError(raw, c.row.name);
-        await this.local.save(e.row.id, { lastError: err.message });
+        const err = asHostError(raw, c.row.name) as Error & { hint?: string };
+        await this.local.save(e.row.id, { lastError: told(err) });
         await this.activity.event(null, `${kind}_failed`, `${title} failed: ${err.message}`, { level: "error", actor, applicationId: e.row.id });
         throw err;
       }
@@ -445,7 +459,7 @@ export class RemoteApplications implements ApplicationBackend {
 
   private async workload(e: Entry, c: HostConnection): Promise<RemoteWorkload> {
     const w = e.place.workloadId ? await c.provider.get(e.place.workloadId) : null;
-    if (!w) throw new WorkloadError("not_found", e.place.workloadId ? `It no longer exists on ${c.row.name}` : `It isn't set up on ${c.row.name} yet`);
+    if (!w) throw new WorkloadError("not_found", e.place.workloadId ? `${c.row.name} doesn't show it any more` : `It isn't set up on ${c.row.name} yet`);
     return w;
   }
 
@@ -490,6 +504,7 @@ export class RemoteApplications implements ApplicationBackend {
       if (!c.has("remove") && e.place.workloadId) throw conflict(`The credential for ${c.row.name} may not delete applications`, "Delete it on the platform, or remove it only from CraftPanel.");
       await this.exclusive(id, "stopping", c.row.name, async () => {
         const w = e.place.workloadId ? await c.provider.get(e.place.workloadId) : null;
+        if (!w && e.place.workloadId) throw new WorkloadError("not_found", `${c.row.name} doesn't show it any more, so CraftPanel can't delete its data there`, { hint: "Remove it only from CraftPanel." });
         if (w) {
           await c.provider.remove(w);
           const job: JobHandle = { id: "", attempt: 1, progress: () => undefined };
@@ -555,7 +570,7 @@ export class RemoteApplications implements ApplicationBackend {
       const next = await c.provider.rollback(w, versionId);
       let now: RemoteWorkload | undefined;
       await this.settle(c, w.id, job, (x) => {
-        if (x && !x.update.running && x.confirmed && x.update.last && !x.update.last.succeeded && x.update.last.at > before) throw new WorkloadError("failed", `The earlier version didn't work${x.update.last.message ? `: ${x.update.last.message}` : ""}. The present one runs again`);
+        if (x && !x.update.running && x.confirmed && x.update.last && !x.update.last.succeeded && x.update.last.at > before) throw new WorkloadError("failed", `${(x.update.last.message ?? "The earlier version didn't work").replace(/\.$/, "")}. The present one runs again`);
         now = x;
         return !x?.update.running && this.up(next.revision)(x);
       });
@@ -619,7 +634,7 @@ export class RemoteApplications implements ApplicationBackend {
     let seen = false;
     const from = Date.now();
     await this.settle(c, before.id, job, (w) => {
-      if (!w) throw new WorkloadError("not_found", "The platform no longer has this application");
+      if (!w) throw new WorkloadError("not_found", "The platform doesn't show this application any more");
       if (w.phase === "working" || !w.confirmed) { seen = true; return false; }
       if (w.backup.problem && (seen || w.backup.problem !== before.backup.problem)) throw new WorkloadError("failed", w.backup.problem);
       // It may have been too quick to be seen working.
