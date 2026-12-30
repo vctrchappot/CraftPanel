@@ -7,6 +7,7 @@ import { CRAFTPANEL_VERSION } from "@craftpanel/shared";
 import { extractZip, readZipEntry, sha256File, verifyZip } from "@craftpanel/backup";
 import { RuntimeClient, type DataLayout } from "@craftpanel/server-runtime";
 import { appBackupManifestSchema } from "./app-backup-format";
+import { APPLICATIONS_KEY } from "./services/applications/secrets";
 import { compareVersions } from "./services/updates";
 import { decryptApplicationBackup, encryptedBackupHeader } from "./app-backup-crypto";
 
@@ -115,6 +116,8 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
     const database = path.join(staging, "database.sqlite");
     if ((await sha256File(database)) !== manifest.database.sha256) throw new Error("The database in the backup does not match its manifest");
 
+    const hasKey = await exists(path.join(staging, "config", APPLICATIONS_KEY));
+    const applicationArchives = (manifest.applications ?? []).flatMap((a) => (a.archive ? [{ id: a.id, archive: a.archive, backupId: crypto.randomUUID() }] : []));
     // Edit the copy, never the live database: paths and states of the old host are meaningless here.
     const reinstall: string[] = [];
     const result = withDatabase(database, false, (db) => {
@@ -157,6 +160,26 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
           for (const row of scheduled) if (JSON.parse(row.payload).encrypted) db.prepare("UPDATE schedules SET enabled = 0 WHERE id = ?").run(row.id);
           if (scheduled.some((r) => JSON.parse(r.payload).encrypted)) notes.push("Encrypted application-backup schedules are paused. Enter their passphrases again on this computer to enable them.");
         }
+        if (tableExists(db, "applications")) {
+          // Containers and volumes stayed on the old computer. The first start here takes the data from the backup.
+          db.exec("UPDATE applications SET desired_running = 0, last_status = 'stopped', volumes = '{}', revision_id = NULL, updates = '{}', last_error = NULL");
+          db.exec("DELETE FROM application_backups");
+          db.exec("DELETE FROM application_tunnels");
+          db.exec("DELETE FROM application_metric_buckets");
+          db.exec("UPDATE application_revisions SET state = 'replaced' WHERE state IN ('active', 'deploying')");
+          const apps = db.prepare("SELECT id, name FROM applications").all() as { id: string; name: string }[];
+          if (apps.length) notes.push(`${apps.length} hosted application(s) are set up but stopped. Start them once Docker is installed here; their internet access is switched off.`);
+          for (const entry of applicationArchives) {
+            const app = apps.find((a) => a.id === entry.id);
+            if (!app) throw new Error("The backup's applications do not match the database");
+            db.prepare("INSERT INTO application_backups (id, application_id, filename, storage_key, kind, status, note, created_at, completed_at) VALUES (?, ?, ?, ?, 'craftpanel', 'completed', ?, ?, ?)")
+              .run(entry.backupId, entry.id, "craftpanel-backup.zip", `applications/${entry.id}/${entry.backupId}.zip`, app.name, Date.now(), Date.now());
+          }
+          if (!hasKey) {
+            db.exec("DELETE FROM registries");
+            if ((db.prepare("DELETE FROM application_secrets").run().changes as number) > 0) notes.push("Passwords of the hosted applications are only carried by encrypted backups. Enter them again in each application's settings before you start it.");
+          }
+        } else if (applicationArchives.length) throw new Error("The backup's applications do not match the database");
         if (tableExists(db, "app_settings")) {
           const custom = db.prepare("SELECT 1 FROM app_settings WHERE key = 'backupDirectory'").get();
           db.exec("DELETE FROM app_settings WHERE key = 'backupDirectory'");
@@ -208,6 +231,17 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
       withDatabase(database, false, (db) => db.prepare("UPDATE backups SET size = ? WHERE id = ?").run(stat.size, entry.id));
     }
 
+    for (const entry of applicationArchives) {
+      if (entry.archive !== `applications/${entry.id}.zip` || !(await verifyZip(path.join(staging, entry.archive))).ok) throw new Error("The backup of an application is damaged");
+      const target = path.join(layout.backups, "applications", entry.id, `${entry.backupId}.zip`);
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+      await fsp.copyFile(path.join(staging, entry.archive), target);
+      await fsp.chmod(target, 0o600);
+      created.push(target);
+      const { size } = await fsp.stat(target);
+      withDatabase(database, false, (db) => db.prepare("UPDATE application_backups SET size = ? WHERE id = ?").run(size, entry.backupId));
+    }
+
     // The database goes in last: until then a failed import leaves the data directory as it was.
     const final = `${layout.database}.importing`;
     await fsp.copyFile(database, final);
@@ -221,7 +255,7 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
     const importDir = path.join(layout.root, "import");
     await fsp.mkdir(importDir, { recursive: true, mode: 0o700 });
     await fsp.writeFile(path.join(importDir, "reinstall.json"), JSON.stringify({ servers: reinstall }), { mode: 0o600 });
-    for (const name of ["environment.env", "tls-cert.pem", "tls-key.pem"]) {
+    for (const name of ["environment.env", "tls-cert.pem", "tls-key.pem", APPLICATIONS_KEY]) {
       const source = path.join(staging, "config", name);
       if (await exists(source)) await fsp.copyFile(source, path.join(importDir, name)).then(() => fsp.chmod(path.join(importDir, name), 0o600));
     }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { MetricRange } from "./types";
 
 /**
  * Hosted applications: containers next to the game servers (docs/architecture/applications.md).
@@ -290,6 +291,9 @@ export interface ApplicationSummary {
   createdAt: number;
 }
 
+/** One line of the connection card; a `secret` is shown on request. */
+export interface ApplicationConnection { label: string; value: string | null; secret: string | null }
+
 export interface ApplicationDetail extends ApplicationSummary {
   definition: ApplicationDefinition;
   capabilities: ApplicationCapabilities;
@@ -302,7 +306,7 @@ export interface ApplicationDetail extends ApplicationSummary {
   revision: { number: number; createdAt: number } | null;
   updatesCheckedAt: number | null;
   /** How another program, such as a plugin, connects; from the blueprint. */
-  connection: { label: string; value: string }[];
+  connection: ApplicationConnection[];
 }
 
 export interface ApplicationRevisionInfo {
@@ -348,6 +352,22 @@ export interface ApplicationMetrics {
   txPerSecond: number | null;
 }
 
+export interface ApplicationMetricBucket {
+  ts: number;
+  cpuAvg: number | null;
+  cpuMax: number | null;
+  memoryAvg: number | null;
+  memoryMax: number | null;
+  /** Bytes per second. */
+  rxAvg: number;
+  txAvg: number;
+}
+export type ApplicationMetricHistory =
+  | { range: "1h"; samples: ApplicationMetrics[] }
+  | { range: Exclude<MetricRange, "1h">; resolutionMs: number; buckets: ApplicationMetricBucket[] };
+
+export interface RegistryInfo { id: string; host: string; username: string; createdAt: number }
+
 /** Whether applications can run here, and if not, what to do. */
 export interface ApplicationsState {
   enabled: boolean;
@@ -376,6 +396,8 @@ export interface ImageInfo {
 
 export interface ApplicationTunnelInfo {
   port: string;
+  /** Port on the own relay server. */
+  publicPort: number | null;
   provider: "vps" | "upnp" | "manual";
   state: "off" | "starting" | "online" | "error";
   address: string | null;

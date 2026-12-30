@@ -8,6 +8,8 @@ import { z } from "zod";
  *   config/tls-cert.pem, tls-key.pem built-in HTTPS certificate and key, when configured
  *   servers/<id>.zip                 each server's files and worlds (same format as a server backup)
  *   history/<backup-id>.zip          optional earlier completed server backups
+ *   applications/<id>.zip            data and settings of a hosted application (same format as its own backups)
+ *   config/applications.key          the key for the applications' stored values; only in encrypted backups
  * The whole ZIP may be wrapped in the authenticated .cpbackup encryption envelope.
  * It holds secrets (password hashes, API keys, the TLS key), so it is as sensitive as the data directory.
  */
@@ -33,6 +35,13 @@ export const appBackupManifestSchema = z.object({
     archive: z.string().regex(/^history\/[A-Za-z0-9_-]{1,64}\.zip$/),
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
   })).max(10000).optional(),
+  /** Hosted applications; absent in backups without any. */
+  applications: z.array(z.object({
+    id: z.string().regex(/^[a-f0-9]{12}$/),
+    name: z.string().max(200),
+    /** An application backup with its data; null when files were not included. */
+    archive: z.string().regex(/^applications\/[a-f0-9]{12}\.zip$/).nullable(),
+  })).max(1000).optional(),
   servers: z.array(z.object({
     id: serverId,
     name: z.string().max(200),

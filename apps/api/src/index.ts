@@ -102,10 +102,14 @@ async function main() {
   await ctx.backups.recover();
   await ctx.servers.recover();
   await ctx.jobs.recover();
+  await ctx.applicationBackups.recover();
   await ctx.schedules.boot();
   await ctx.updates.recordStartup(async (kind, message, level) => void (await ctx.activity.event(null, kind, message, { level }))).catch(() => undefined);
   ctx.notifications.start();
   ctx.maps.start();
+  // Docker may be slow or away; the dashboard doesn't wait for it.
+  void ctx.applications.start().catch((err) => app.log.warn(`Applications could not start: ${(err as Error).message}`));
+  ctx.applicationMonitor.start();
   await ctx.tunnels.start().catch((err) => app.log.warn(`Tunnels could not start: ${(err as Error).message}`));
   await ctx.rules.start();
   ctx.monitoring.start();
@@ -140,6 +144,9 @@ async function main() {
     ctx.schedules.stop();
     ctx.notifications.stop();
     ctx.maps.stop();
+    ctx.applications.stop();
+    ctx.applicationTunnels.reset();
+    await ctx.applicationMonitor.stop();
     await ctx.tunnels.stop();
     await ctx.rules.stop();
     await ctx.monitoring.stop();

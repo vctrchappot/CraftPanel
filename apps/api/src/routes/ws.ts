@@ -1,8 +1,37 @@
 import type { FastifyInstance } from "fastify";
 import { canAccess, commandSchema, type WsClientMessage } from "@craftpanel/shared";
 import type { AppContext } from "../context";
+import type { ApplicationLogLine } from "@craftpanel/shared";
 import { consoleFor, type HubClient } from "../hub";
 import { isRequestOriginAllowed } from "../deployment";
+
+/** Sends an application's log to one client, in bundles, for as long as it is subscribed. */
+function followApplication(ctx: AppContext, client: HubClient, id: string): () => void {
+  const abort = new AbortController();
+  let lines: ApplicationLogLine[] = [];
+  let seq = 0;
+  let replay = true;
+  const flush = setInterval(() => {
+    if (!lines.length) return;
+    ctx.hub.send(client, { type: "application-logs", applicationId: id, lines, ...(replay ? { replay } : {}) });
+    replay = false;
+    lines = [];
+  }, 150);
+  void (async () => {
+    let tail = 500;
+    // Docker or its service may restart while the page is open.
+    while (!abort.signal.aborted) {
+      await ctx.applications.engine.followLogs(id, tail, (line) => {
+        // A program that floods its log loses the oldest of it, not the dashboard.
+        if (lines.length >= 2000) lines.splice(0, 1000);
+        lines.push({ ...line, seq: ++seq });
+      }, abort.signal).catch(() => undefined);
+      tail = 0;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  })();
+  return () => { clearInterval(flush); abort.abort(); };
+}
 
 /**
  * Real-time channel. Authenticated by the session cookie during the upgrade;
@@ -62,6 +91,24 @@ export async function wsRoutes(app: FastifyInstance, ctx: AppContext) {
           case "unsubscribe": {
             client.subscriptions.get(msg.serverId)?.();
             client.subscriptions.delete(msg.serverId);
+            return;
+          }
+          case "application-subscribe": {
+            const id = msg.applicationId;
+            const key = `application:${id}`;
+            if (typeof id !== "string" || client.subscriptions.has(key) || client.subscriptions.size >= 20 || !canAccess(client.access, "application.view")) return;
+            await ctx.applications.requireEnabled();
+            await ctx.applications.row(id);
+            if (client.subscriptions.has(key) || !ctx.hub.clients.has(client)) return;
+            client.subscriptions.set(key, canAccess(client.access, "application.logs") ? followApplication(ctx, client, id) : () => undefined);
+            const metrics = ctx.applicationMonitor.latest(id);
+            if (metrics) ctx.hub.send(client, { type: "application-metrics", applicationId: id, metrics });
+            return;
+          }
+          case "application-unsubscribe": {
+            const key = `application:${String(msg.applicationId)}`;
+            client.subscriptions.get(key)?.();
+            client.subscriptions.delete(key);
             return;
           }
           case "command": {

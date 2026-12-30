@@ -51,6 +51,8 @@ export interface AppSettings {
   lastRunVersion: string | null;
   /** finishedAt of the last installer result already reported. */
   lastUpdateResultAt: number | null;
+  /** The optional Applications section; off: nothing of it shows, and Docker isn't contacted. */
+  applicationsEnabled: boolean;
   /** The optional AI assistant (Settings → AI assistant); off until the owner adds a provider. */
   assistant: AssistantSettings;
 }
@@ -76,6 +78,7 @@ const DEFAULTS: AppSettings = {
   notifyLastUpdate: null,
   lastRunVersion: null,
   lastUpdateResultAt: null,
+  applicationsEnabled: false,
   assistant: ASSISTANT_DEFAULTS,
 };
 

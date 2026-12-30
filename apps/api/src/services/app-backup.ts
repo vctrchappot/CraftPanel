@@ -14,6 +14,9 @@ import type { BackupService } from "./backups";
 import type { ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { JobHandle, JobService } from "./jobs";
+import type { ApplicationBackups } from "./applications/backups";
+import type { ApplicationService } from "./applications/service";
+import { APPLICATIONS_KEY } from "./applications/secrets";
 import { encryptedBackupHeader, encryptApplicationBackup } from "../app-backup-crypto";
 import { BackupPassphrases } from "./backup-passphrases";
 
@@ -48,6 +51,7 @@ export class AppBackupService {
     private settings: SettingsService,
     private config: AppConfig,
     private jobs: JobService,
+    private applications: { service: ApplicationService; backups: ApplicationBackups },
   ) {
     this.passphrases = new BackupPassphrases(config.layout.root);
     jobs.onInterrupted("app.backup", {
@@ -243,6 +247,25 @@ export class AppBackupService {
         }
         manifest.servers.push({ id: row.id, name: row.name, archive });
         done++;
+      }
+      const apps = await this.applications.service.rows();
+      if (apps.length) {
+        manifest.applications = [];
+        await fsp.mkdir(path.join(staging, "applications"));
+        // Only inside encryption: with the key, the values in the database are readable.
+        if (options.passphrase) await fsp.copyFile(this.applications.service.box.file, path.join(staging, "config", APPLICATIONS_KEY)).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") throw err; });
+        for (const app of apps) {
+          let archive: string | null = null;
+          if (includeServers && app.revisionId) {
+            this.say(`Backing up ${app.name}`, 90);
+            const made = await this.applications.backups.temporary(app.id, actor);
+            try {
+              archive = `applications/${app.id}.zip`;
+              await fsp.link(made.file, path.join(staging, archive)).catch(() => fsp.copyFile(made.file, path.join(staging, archive!)));
+            } finally { await made.discard(); }
+          }
+          manifest.applications.push({ id: app.id, name: app.name, archive });
+        }
       }
       await fsp.writeFile(path.join(staging, "manifest.json"), JSON.stringify(manifest, null, 2));
 

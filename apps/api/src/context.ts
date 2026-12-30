@@ -24,6 +24,10 @@ import type { MapService } from "./services/map";
 import type { AssistantService } from "./services/assistant/service";
 import type { TunnelService } from "./services/tunnels/index";
 import type { SetupRestoreService } from "./services/setup-restore";
+import type { ApplicationService } from "./services/applications/service";
+import type { ApplicationBackups } from "./services/applications/backups";
+import type { ApplicationMonitor } from "./services/applications/monitor";
+import type { ApplicationTunnels } from "./services/applications/tunnels";
 
 export interface AppContext {
   config: AppConfig;
@@ -44,6 +48,11 @@ export interface AppContext {
   maps: MapService;
   proxies: ProxyService;
   tunnels: TunnelService;
+  /** Hosted applications (containers); optional and off by default. */
+  applications: ApplicationService;
+  applicationBackups: ApplicationBackups;
+  applicationMonitor: ApplicationMonitor;
+  applicationTunnels: ApplicationTunnels;
   settings: SettingsService;
   updates: UpdateService;
   notifications: NotificationService;

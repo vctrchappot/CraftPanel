@@ -88,6 +88,9 @@ export class SetupRestoreService {
       ctx.schedules.stop();
       ctx.notifications.stop();
       ctx.maps.stop();
+      ctx.applications.stop();
+      ctx.applicationTunnels.reset();
+      await ctx.applicationMonitor.stop();
       await ctx.tunnels.stop(true);
       await ctx.rules.stop();
       await ctx.monitoring.stop();
@@ -126,6 +129,9 @@ export class SetupRestoreService {
         this.activating = false;
         ctx.notifications.start();
         ctx.maps.start();
+        ctx.applications.box.reset();
+        void ctx.applications.start().catch(() => undefined);
+        ctx.applicationMonitor.start();
         await ctx.tunnels.start().catch((error) => result.notes.push(`Tunnels could not start: ${error.message}`));
         await ctx.rules.start().catch((error) => result.notes.push(`Automation could not start: ${error.message}`));
         ctx.monitoring.start();

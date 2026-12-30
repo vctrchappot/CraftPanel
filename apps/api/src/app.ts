@@ -22,6 +22,7 @@ import { appBackupRoutes } from "./routes/app-backups";
 import { wsRoutes } from "./routes/ws";
 import { mapRoutes } from "./routes/maps";
 import { assistantRoutes } from "./routes/assistant";
+import { applicationRoutes } from "./routes/applications";
 import { tunnelRoutes } from "./routes/tunnels";
 import { playerActionRoutes } from "./routes/player-actions";
 import { isHostPeer, isRequestOriginAllowed, isSecureRequest, isTrustedProxy } from "./deployment";
@@ -182,6 +183,7 @@ export async function buildApp(ctx: AppContext, opts: BuildOptions = {}): Promis
     await assistantRoutes(api, ctx);
     await playerActionRoutes(api, ctx);
     await tunnelRoutes(api, ctx);
+    await applicationRoutes(api, ctx);
     api.get("/api/health", async () => ({ ok: true }));
     api.get("/api/ready", async (_req, reply) => {
       let ready = opts.isReady?.() ?? true;

@@ -1,3 +1,4 @@
+import type { ApplicationLogLine, ApplicationMetrics, ApplicationSummary } from "./applications";
 import type { EffectiveLimits } from "./limits";
 import type { Access, Role, ServerRole, ServerScope } from "./roles";
 import type { ServerSoftware } from "./software";
@@ -259,6 +260,11 @@ export type WsServerMessage =
   | { type: "backup"; serverId: string; backupId: string; status: string; percent?: number | null; message?: string }
   | { type: "event"; event: ActivityEvent }
   | { type: "job"; serverId: string | null; job: JobInfo }
+  /** Hosted applications: only for users who see them all (`application.view`). */
+  | { type: "application"; application: ApplicationSummary }
+  | { type: "application-removed"; applicationId: string }
+  | { type: "application-logs"; applicationId: string; lines: ApplicationLogLine[]; replay?: boolean }
+  | { type: "application-metrics"; applicationId: string; metrics: ApplicationMetrics }
   | { type: "error"; message: string }
   /** A conversation with the AI assistant changed (sent only to the user it belongs to). */
   | { type: "assistant"; conversation: AssistantConversationView };
@@ -268,6 +274,8 @@ export type WsClientMessage =
   | { type: "subscribe"; serverId: string }
   | { type: "unsubscribe"; serverId: string }
   | { type: "command"; serverId: string; command: string }
+  | { type: "application-subscribe"; applicationId: string }
+  | { type: "application-unsubscribe"; applicationId: string }
   | { type: "ping" };
 
 export interface ActivityEvent {
@@ -391,6 +399,8 @@ export interface WorldInfo {
 export interface ScheduleInfo {
   id: string;
   serverId: string | null;
+  /** Set for tasks of a hosted application. */
+  applicationId: string | null;
   name: string;
   cron: string;
   action: ScheduleAction;
