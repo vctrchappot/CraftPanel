@@ -161,6 +161,16 @@ git push --follow-tags                       # owner's go-ahead
 
 Then merge `release/1.1.x` into `main` right away: `main`'s changelog must contain the `1.1.1` section (CI's `release.mjs check` fails until it does), and the fix's entry leaves "Unreleased" on `main`. Keep `main`'s own version.
 
+### 6.5 Fast patch release
+
+For a small, low-risk fix (a style, a text) the owner may ask for a release without waiting for the full CI:
+
+```bash
+node scripts/release.mjs bump 1.6.1 --fast && git push --follow-tags
+```
+
+The release workflow then skips only the wait. It still runs typecheck, unit tests, the build and the smoke test of the archive, so it takes about two minutes. `--fast` works for patch versions only. Check the fix in a real browser or server first, and never use it for changes to installers, the runtime service, migrations, backups, permissions or dependencies.
+
 ## 7. Changelog
 
 `CHANGELOG.md` follows [Keep a Changelog](https://keepachangelog.com): "## Unreleased" first, then releases newest first. It is shipped in every archive, shown as "What's new" in the dashboard after an update and as the update's release notes, and becomes the GitHub release text, so it is written for people who run CraftPanel.
@@ -180,7 +190,7 @@ Then merge `release/1.1.x` into `main` right away: `main`'s changelog must conta
 | `node scripts/release.mjs check` | Locally; CI "Changes" job on every push and pull request | Version syntax (`X.Y.Z`/`X.Y.Z-rc.N`), manifests that differ from the root version, changelog structure ("Unreleased" first, `## X.Y.Z – YYYY-MM-DD`, newest first, no duplicates, dates in order), no section for the current version, a stable tag without a section, a current version without its tag (unpushed tag or hand-edited version) |
 | `release.mjs bump` | When releasing | Dirty tree, existing tag, version not newer, branch other than `main`/`release/x.y.x`, commit not pushed, empty "Unreleased", any `check` problem |
 | `release.mjs check --tag` | `release.yml` | Tag ≠ version, version not newer than its line (regression, duplicate), RC for an already released version, commit not on `main`/`release/x.y.x` |
-| CI run of the tagged commit | `release.yml` | Publishing code that hasn't passed the full CI (the bump touches every manifest, so all areas run) |
+| CI run of the tagged commit | `release.yml` | Publishing code that hasn't passed the full CI, unless the owner asked for a fast patch release, 6.5 (the bump touches every manifest, so all areas run) |
 | Typecheck, tests, build, pack, archive smoke test | `release.yml` | A broken archive |
 | `gh release create` | `release.yml` | Publishing the same version twice (it refuses an existing release) |
 | Tag pushes | GitHub permissions | Only maintainers with write access can push `v*` tags; agents don't push them without the owner's go-ahead |

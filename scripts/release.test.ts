@@ -100,6 +100,7 @@ describe("release.mjs check", () => {
     expect(run(dir, "bump", "1.0.5").out).toContain("not newer than the current version 1.1.0");
     expect(run(dir, "bump", "1.1.0").out).toContain("tag v1.1.0 already exists");
     expect(run(dir, "bump", "1.2.0-beta.1").out).toContain("usage");
+    expect(run(dir, "bump", "1.2.0", "--fast").out).toContain("small patch releases only");
     // No origin to compare with: only what was pushed (and passed the full CI) can be released.
     expect(run(dir, "bump", "1.2.0").code).toBe(1);
     execFileSync("git", ["switch", "-qc", "feature"], { cwd: dir });

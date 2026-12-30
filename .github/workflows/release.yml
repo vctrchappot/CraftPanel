@@ -34,6 +34,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
+          # `release.mjs bump X.Y.Z --fast`: a small patch the owner wants out at once. Everything below still runs.
+          if git log -1 --format=%B "$sha" | grep -qx "Fast-Release: yes"; then
+            echo "::notice::Fast release: not waiting for CI"
+            exit 0
+          fi
           for i in $(seq 1 200); do
             run=$(gh run list --workflow ci.yml --commit "$sha" --event push --limit 1 --json databaseId,status,conclusion --jq '.[0] | select(.) | "\(.databaseId) \(.status) \(.conclusion)"')
             set -- $run

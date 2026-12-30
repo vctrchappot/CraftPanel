@@ -161,15 +161,19 @@ function check(args) {
   console.log(`release: ${currentVersion()} is consistent${tag ? `; ${tag} can be published` : ""}`);
 }
 
-function bump(version) {
+/** In the release commit's message: the release workflow doesn't wait for CI (docs/RELEASING.md, 6.5). */
+const FAST = "Fast-Release: yes";
+
+function bump(version, { fast = false } = {}) {
   const next = parseVersion(version);
-  if (!next || version.startsWith("v")) fail("usage: release.mjs bump <x.y.z | x.y.z-rc.n>");
+  if (!next || version.startsWith("v")) fail("usage: release.mjs bump <x.y.z | x.y.z-rc.n> [--fast]");
   if (git("status", "--porcelain")) fail("the working tree has uncommitted changes; commit or stash them first");
   if (git("tag", "--list", `v${version}`)) fail(`tag v${version} already exists`);
   const before = problems();
   if (before.length) fail(`fix these first (node scripts/release.mjs check):\n  - ${before.join("\n  - ")}`);
   const current = parseVersion(currentVersion());
   const branch = git("rev-parse", "--abbrev-ref", "HEAD");
+  if (fast && (!next.patch || next.rc !== null)) fail("--fast is for small patch releases only");
   const hotfix = /^release\/\d+\.\d+\.x$/.test(branch);
   if (branch !== "main" && !hotfix) fail(`release from main or a release/x.y.x branch, not ${branch}`);
   if (!hotfix && compare(next, current) <= 0) fail(`${version} is not newer than the current version ${currentVersion()}`);
@@ -198,7 +202,7 @@ function bump(version) {
     fs.writeFileSync(file, src.replace(/("version"\s*:\s*")[^"]+(")/, `$1${version}$2`));
   }
   git("add", "-A");
-  git("commit", "-m", `Release v${version}`);
+  git("commit", "-m", `Release v${version}`, ...(fast ? ["-m", FAST] : []));
   git("tag", "-a", `v${version}`, "-m", `CraftPanel v${version}`);
   console.log(`Committed and tagged v${version}. Publish it with: git push --follow-tags (needs the owner's go-ahead, see docs/RELEASING.md)`);
 }
@@ -271,7 +275,7 @@ const sameFile = (a, b) => {
 if (process.argv[1] && sameFile(process.argv[1], fileURLToPath(import.meta.url))) {
   const [command, ...args] = process.argv.slice(2);
   if (command === "check") check(args);
-  else if (command === "bump") bump(args[0]);
+  else if (command === "bump") bump(args[0], { fast: args.includes("--fast") });
   else if (command === "notes") notes(args[0]);
   else if (command === "pack") pack();
   else fail("usage: release.mjs check [--tag vX.Y.Z] | bump <x.y.z[-rc.n]> | notes [x.y.z|unreleased] | pack");
