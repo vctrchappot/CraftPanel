@@ -135,7 +135,7 @@ export class SetupRestoreService {
     await fsp.rm(path.join(target.root, "setup-token.txt"), { force: true }).catch(() => undefined);
     result.importDir = path.join(target.root, "import");
     result.notes = result.notes.map((note) => note.replaceAll(stage.root, target.root));
-    await ctx.activity.event(null, "app-backup.restored", "Application backup restored during first-run setup").catch((error) => result.notes.push(`The restore event could not be recorded: ${error.message}`));
+    await ctx.activity.event(null, "app-backup.restored", "CraftPanel backup restored during first-run setup").catch((error) => result.notes.push(`The restore event could not be recorded: ${error.message}`));
     await ctx.schedules.boot().catch((error) => result.notes.push(`Schedules could not start: ${error.message}`));
     await ctx.servers.recover().catch((error) => result.notes.push(`Servers could not be prepared: ${error.message}`));
     return result;

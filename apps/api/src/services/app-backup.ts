@@ -34,7 +34,7 @@ export interface AppBackupProgress { running: boolean; message: string | null; p
 
 const NAME = new RegExp(`^${APP_BACKUP_PREFIX}[0-9T-]{1,30}(-config)?\\.(zip|cpbackup)$`);
 
-/** Application backups: the panel's database and settings, optionally with every server's files, as one file. */
+/** CraftPanel backups: the panel's database and settings, optionally with every server's files, as one file. */
 export class AppBackupService {
   private current: AppBackupProgress = { running: false, message: null, percent: null, error: null };
   readonly passphrases: BackupPassphrases;
@@ -51,7 +51,7 @@ export class AppBackupService {
   ) {
     this.passphrases = new BackupPassphrases(config.layout.root);
     jobs.onInterrupted("app.backup", {
-      hint: "No archive was written. Create the application backup again.",
+      hint: "No archive was written. Create the CraftPanel backup again.",
       // The unfinished archive (`.partial`, see createZip) and the staging folder of the backup that stopped.
       cleanup: async () => {
         const dir = await this.directory();
@@ -129,9 +129,9 @@ export class AppBackupService {
 
   /** Holds the same lock for manual and scheduled backups, including retention. */
   run(includeServers: boolean, actor: Actor, schedule?: { id: string; keep: number }, options: AppBackupOptions = {}): Promise<string> {
-    if (this.current.running) throw conflict("An application backup is already running");
+    if (this.current.running) throw conflict("A CraftPanel backup is already running");
     this.current = { running: true, message: "Preparing", percent: null, error: null };
-    const title = `Application backup${includeServers ? " with server files" : " (settings only)"}${schedule ? ", scheduled" : ""}`;
+    const title = `CraftPanel backup${includeServers ? " with server files" : " (settings only)"}${schedule ? ", scheduled" : ""}`;
     return this.jobs.run({ kind: "app.backup", serverId: null, title, actor }, async (job) => {
       this.job = job;
       try { return await this.complete(includeServers, actor, schedule, options); }
@@ -154,7 +154,7 @@ export class AppBackupService {
     } catch (err) {
       const message = (err as Error).message;
       this.current = { running: false, message: null, percent: null, error: message };
-      await this.activity.event(null, "app-backup.failed", `Application backup failed: ${message}`, { level: "error", actor });
+      await this.activity.event(null, "app-backup.failed", `CraftPanel backup failed: ${message}`, { level: "error", actor });
       throw err;
     }
   }
@@ -233,7 +233,7 @@ export class AppBackupService {
         let archive: string | null = null;
         if (includeServers && row.installState === "installed") {
           this.say(`Backing up ${row.name}`, Math.round((done / rows.length) * 90));
-          const info = await this.backups.create(row.id, "application", actor, "Part of an application backup");
+          const info = await this.backups.create(row.id, "application", actor, "Part of a CraftPanel backup");
           temporary.push(info.id);
           const source = await this.backups.filePath(await this.backups.get(info.id));
           const target = path.join(staging, "servers", `${row.id}.zip`);
@@ -256,7 +256,7 @@ export class AppBackupService {
           servers: { total: manifest.servers.length, withFiles: manifest.servers.filter((s) => s.archive).length }, history: manifest.backups?.length ?? 0 });
       } else await createZip({ sourceDir: staging, destination });
       await fsp.chmod(destination, 0o600);
-      await this.activity.event(null, "app-backup.created", `Application backup created (${filename}${includeServers ? ", with server files" : ""})`, { actor });
+      await this.activity.event(null, "app-backup.created", `CraftPanel backup created (${filename}${includeServers ? ", with server files" : ""})`, { actor });
       await this.activity.audit(actor, "app-backup.create", null, { filename, includeServers, encrypted: !!options.passphrase, includeBackupHistory: !!options.includeBackupHistory });
       return filename;
     } finally {

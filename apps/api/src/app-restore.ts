@@ -55,7 +55,7 @@ async function assertStopped(layout: DataLayout) {
 }
 
 /**
- * Restores an application backup into a data directory while CraftPanel and its runtime are stopped:
+ * Restores a CraftPanel backup into a data directory while CraftPanel and its runtime are stopped:
  * the database, every server's files and worlds under this data directory's `servers/`, and the old
  * settings and certificate under `import/` (they belong to the old host, so nothing applies them on its own).
  * The game files themselves are downloaded again at the next start (`import/reinstall.json`).
@@ -83,7 +83,7 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
   const check = await verifyZip(file);
   if (!check.ok) throw new Error(`The backup is damaged: ${check.error}`);
   const raw = await readZipEntry(file, "manifest.json");
-  if (!raw) throw new Error("This is not an application backup (no manifest.json)");
+  if (!raw) throw new Error("This is not a CraftPanel backup (no manifest.json)");
   const parsed = appBackupManifestSchema.safeParse(JSON.parse(raw.toString("utf8")));
   if (!parsed.success) throw new Error("This backup is not in a format this CraftPanel understands");
   const manifest = parsed.data;
@@ -132,9 +132,9 @@ async function importPlainApplicationBackup(layout: DataLayout, archive: string,
           }
         }
         if (tableExists(db, "sessions")) db.exec("DELETE FROM sessions");
-        // A scheduled application backup snapshots its own unfinished run. It cannot resume on this host.
-        if (tableExists(db, "schedule_runs")) db.prepare("UPDATE schedule_runs SET status = 'failed', finished_at = ?, output = 'Interrupted by application backup import' WHERE status = 'running'").run(Date.now());
-        // Jobs that ran on the old computer (at least the application backup itself) end there; none resumes here.
+        // A scheduled CraftPanel backup snapshots its own unfinished run. It cannot resume on this host.
+        if (tableExists(db, "schedule_runs")) db.prepare("UPDATE schedule_runs SET status = 'failed', finished_at = ?, output = 'Interrupted by CraftPanel backup import' WHERE status = 'running'").run(Date.now());
+        // Jobs that ran on the old computer (at least the CraftPanel backup itself) end there; none resumes here.
         if (tableExists(db, "jobs")) db.exec("DELETE FROM jobs WHERE state = 'running'");
         // Host metrics describe the old machine's CPU, memory and disk, not this one.
         if (tableExists(db, "host_metric_buckets")) db.exec("DELETE FROM host_metric_buckets");

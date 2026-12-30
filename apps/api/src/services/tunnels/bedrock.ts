@@ -1,7 +1,6 @@
-import dgram from "node:dgram";
 import { setYamlKey } from "@craftpanel/config";
 import { BEDROCK_PORT, compatibleModrinthVersions, FLOODGATE_MOD, GEYSER, GEYSER_NETHERNET_BUILD, geyserBuild, VIAVERSION } from "@craftpanel/minecraft-providers";
-import { isPortAvailable, lanAddresses } from "@craftpanel/network";
+import { isPortAvailable, isUdpPortAvailable, lanAddresses } from "@craftpanel/network";
 import { conflict, SOFTWARE_INFO, type ServerSoftware } from "@craftpanel/shared";
 import type { Actor } from "../activity";
 import type { GameService } from "../game";
@@ -101,7 +100,7 @@ export class BedrockService {
 
   private async freePort(serverId: string): Promise<number> {
     const used = new Set((await this.d.store.all()).filter((t) => t.serverId !== serverId).map((t) => t.bedrockPort));
-    for (let port = BEDROCK_PORT; port < BEDROCK_PORT + 100; port++) if (!used.has(port) && (await isPortAvailable(port)) && (await udpFree(port))) return port;
+    for (let port = BEDROCK_PORT; port < BEDROCK_PORT + 100; port++) if (!used.has(port) && (await isPortAvailable(port)) && (await isUdpPortAvailable(port))) return port;
     throw conflict("No free port for Bedrock players was found");
   }
 }
@@ -115,12 +114,4 @@ export function advertisesPlayit(yaml: string): boolean {
   const inline = lines[at]!.includes("[");
   while (++at < lines.length && (inline ? !entries.at(-1)!.includes("]") : lines[at]!.startsWith("-"))) entries.push(lines[at]!);
   return entries.some((l) => /\b(?:ply|playit)\.gg/.test(l));
-}
-
-function udpFree(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = dgram.createSocket("udp4");
-    s.once("error", () => { s.close(); resolve(false); });
-    s.bind(port, "0.0.0.0", () => s.close(() => resolve(true)));
-  });
 }

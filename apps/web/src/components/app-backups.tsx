@@ -39,7 +39,7 @@ export function AppBackups() {
   const running = !!progress?.running || create.isPending;
   return (
     <Section
-      title="Application backup"
+      title="CraftPanel backup"
       description="One file with CraftPanel's database (accounts, settings, schedules, rules), its settings and, if you like, every server with its worlds. Use it to move CraftPanel to another computer or to start over after a disk failure."
     >
       <div className="space-y-4">
@@ -54,7 +54,7 @@ export function AppBackups() {
           <Button onClick={() => create.mutate()} loading={running} disabled={encrypted && (passphrase.length < 10 || passphrase !== confirm)}>Create backup</Button>
         </div>
         <label className="flex items-center gap-2 text-[13px]"><Switch checked={includeBackupHistory} disabled={running} onCheckedChange={setIncludeBackupHistory} aria-label="Include earlier server backups" />Include earlier server backups</label>
-        <label className="flex items-center gap-2 text-[13px]"><Switch checked={encrypted} disabled={running} onCheckedChange={(value) => { setEncrypted(value); setPassphrase(""); setConfirm(""); }} aria-label="Encrypt this application backup" />Encrypt with a passphrase</label>
+        <label className="flex items-center gap-2 text-[13px]"><Switch checked={encrypted} disabled={running} onCheckedChange={(value) => { setEncrypted(value); setPassphrase(""); setConfirm(""); }} aria-label="Encrypt this CraftPanel backup" />Encrypt with a passphrase</label>
         {encrypted && <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Backup passphrase" htmlFor="app-backup-passphrase" help="At least 10 characters. It is not stored for manual backups."><Input id="app-backup-passphrase" type="password" autoComplete="new-password" minLength={10} maxLength={1024} value={passphrase} disabled={running} onChange={(e) => setPassphrase(e.target.value)} /></Field>
           <Field label="Confirm passphrase" htmlFor="app-backup-confirm" error={confirm && confirm !== passphrase ? "Passphrases do not match" : null}><Input id="app-backup-confirm" type="password" autoComplete="new-password" maxLength={1024} value={confirm} disabled={running} onChange={(e) => setConfirm(e.target.value)} /></Field>
@@ -86,7 +86,7 @@ export function AppBackups() {
               </div>
             ))}
           </Panel>
-        ) : <p className="text-[13px] text-muted-foreground">No application backups yet.</p>}
+        ) : <p className="text-[13px] text-muted-foreground">No CraftPanel backups yet.</p>}
         <div className="space-y-2 text-[13px] text-muted-foreground">
           <p className="font-medium text-foreground">Moving to another computer</p>
           <ol className="list-decimal space-y-1 pl-5">
@@ -96,7 +96,7 @@ export function AppBackups() {
           </ol>
         </div>
       </div>
-      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Delete this application backup?" description="The file is permanently removed." destructive confirmLabel="Delete" onConfirm={() => remove.mutateAsync(deleting!.filename)} />
+      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Delete this CraftPanel backup?" description="The file is permanently removed." destructive confirmLabel="Delete" onConfirm={() => remove.mutateAsync(deleting!.filename)} />
     </Section>
   );
 }

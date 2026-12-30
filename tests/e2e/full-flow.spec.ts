@@ -156,7 +156,7 @@ test("create, run, configure, back up and restore a real server", async ({ page 
   }
 });
 
-test("application backup schedules can be created, run, paused and removed", async ({ page }) => {
+test("CraftPanel backup schedules can be created, run, paused and removed", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   // The real-server flow can use most of the shared per-IP budget on fast runners.
@@ -169,38 +169,38 @@ test("application backup schedules can be created, run, paused and removed", asy
   await page.goto("/settings/?tab=backups");
   await page.getByRole("button", { name: "Add schedule", exact: true }).click();
   const editor = page.getByRole("dialog");
-  await editor.getByLabel("Name", { exact: true }).fill("E2E application backup");
+  await editor.getByLabel("Name", { exact: true }).fill("E2E CraftPanel backup");
   await editor.getByRole("button", { name: "Every 6 hours", exact: true }).click();
   await expect(editor.getByLabel("Schedule", { exact: true })).toHaveValue("0 */6 * * *");
   await editor.getByLabel("Backups to keep", { exact: true }).fill("2");
   await editor.getByRole("switch", { name: "Include server files and worlds in scheduled backups", exact: true }).click(); // Settings-only keeps this UI scenario quick.
   await editor.getByRole("switch", { name: "Include earlier server backups in this schedule", exact: true }).click();
-  await editor.getByRole("switch", { name: "Encrypt scheduled application backups", exact: true }).click();
+  await editor.getByRole("switch", { name: "Encrypt scheduled CraftPanel backups", exact: true }).click();
   await editor.getByLabel("Schedule passphrase", { exact: true }).fill("e2e-schedule-passphrase-1");
   await editor.getByLabel("Confirm passphrase", { exact: true }).fill("e2e-schedule-passphrase-1");
   await editor.getByRole("button", { name: "Save schedule", exact: true }).click();
   await expect(editor).not.toBeVisible();
-  await expect(page.getByText("E2E application backup", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Run E2E application backup now", exact: true }).click();
-  await page.getByRole("button", { name: "History of E2E application backup", exact: true }).click();
+  await expect(page.getByText("E2E CraftPanel backup", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Run E2E CraftPanel backup now", exact: true }).click();
+  await page.getByRole("button", { name: "History of E2E CraftPanel backup", exact: true }).click();
   const history = page.getByRole("dialog");
   await expect(history.getByText("success", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(history.getByText(/^Created craftpanel-app-/)).toBeVisible();
   await history.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByRole("switch", { name: "Enable E2E application backup", exact: true }).click();
-  await expect(page.getByRole("switch", { name: "Enable E2E application backup", exact: true })).not.toBeChecked();
-  await page.getByRole("button", { name: "Edit E2E application backup", exact: true }).click();
+  await page.getByRole("switch", { name: "Enable E2E CraftPanel backup", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "Enable E2E CraftPanel backup", exact: true })).not.toBeChecked();
+  await page.getByRole("button", { name: "Edit E2E CraftPanel backup", exact: true }).click();
   await expect(editor.getByLabel("Schedule passphrase", { exact: true })).toHaveValue("");
-  await editor.getByLabel("Name", { exact: true }).fill("E2E weekly application backup");
+  await editor.getByLabel("Name", { exact: true }).fill("E2E weekly CraftPanel backup");
   await editor.getByRole("button", { name: "Sundays at 03:00", exact: true }).click();
   await editor.getByRole("button", { name: "Save schedule", exact: true }).click();
-  await expect(page.getByText("E2E weekly application backup", { exact: true })).toBeVisible();
+  await expect(page.getByText("E2E weekly CraftPanel backup", { exact: true })).toBeVisible();
   // Let transient save messages clear before recording the layout.
   await expect(page.getByText("Backup schedule saved", { exact: true })).toHaveCount(0, { timeout: 10_000 });
   for (const [width, theme] of [[1440, "dark"], [390, "light"]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await page.evaluate((value) => { document.documentElement.classList.toggle("dark", value === "dark"); }, theme);
-    const panel = page.getByText("Automatic application backups", { exact: true }).locator("../../..");
+    const panel = page.getByText("Automatic CraftPanel backups", { exact: true }).locator("../../..");
     await expect(panel.getByRole("button", { name: "Add schedule" })).toBeVisible();
     expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     const bounds = await panel.evaluate((element) => {
@@ -211,9 +211,9 @@ test("application backup schedules can be created, run, paused and removed", asy
     expect(bounds.right, JSON.stringify(bounds)).toBeLessThanOrEqual(bounds.viewport + 1);
     await page.screenshot(shot(`17-app-backups-${theme}-${width}`));
   }
-  await page.getByRole("button", { name: "Delete schedule E2E weekly application backup", exact: true }).click();
+  await page.getByRole("button", { name: "Delete schedule E2E weekly CraftPanel backup", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.getByText("E2E weekly application backup", { exact: true })).not.toBeVisible();
+  await expect(page.getByText("E2E weekly CraftPanel backup", { exact: true })).not.toBeVisible();
   await expect(page.getByText("Scheduled", { exact: true }).first()).toBeVisible(); // Deleting the schedule keeps its backup.
   expect(errors).toEqual([]);
 });
@@ -223,7 +223,7 @@ test("an encrypted backup restores through first-run setup and signs in with the
   const headers = await signIn(page);
   await page.goto("/settings/?tab=backups");
   await page.getByRole("switch", { name: "Include server files and worlds", exact: true }).click();
-  await page.getByRole("switch", { name: "Encrypt this application backup", exact: true }).click();
+  await page.getByRole("switch", { name: "Encrypt this CraftPanel backup", exact: true }).click();
   await page.getByLabel("Backup passphrase", { exact: true }).fill(phrase);
   await page.getByLabel("Confirm passphrase", { exact: true }).fill(phrase);
   const previous = new Set((await (await page.request.get("/api/app-backups", { headers })).json()).backups.map((backup: { filename: string }) => backup.filename));
@@ -259,7 +259,7 @@ test("an encrypted backup restores through first-run setup and signs in with the
     await expect.poll(async () => fetch(`http://127.0.0.1:${port}/api/ready`).then((r) => r.status, () => 0), { timeout: 60_000 }).toBe(200);
     await target.goto("/");
     await target.getByRole("button", { name: "Restore a backup instead", exact: true }).click();
-    await target.getByLabel("Application backup", { exact: true }).setInputFiles(file);
+    await target.getByLabel("CraftPanel backup", { exact: true }).setInputFiles(file);
     await target.getByLabel("Backup passphrase (if encrypted)").fill("wrong-passphrase-123");
     await target.getByRole("button", { name: "Restore backup", exact: true }).click();
     await expect(target.getByText("Incorrect passphrase or damaged encrypted backup", { exact: true })).toBeVisible();

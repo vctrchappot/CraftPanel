@@ -76,7 +76,7 @@ export class ScheduleService {
     if (err) throw badRequest(`Invalid schedule: ${err}`);
     const serverActions = ["start", "restart", "stop", "backup", "announce", "command", "prune-backups", "cleanup-logs"];
     if (serverActions.includes(input.action) && !input.serverId) throw badRequest("This action needs a server");
-    if (input.action === "application-backup" && input.serverId) throw badRequest("An application backup must be a global schedule");
+    if (input.action === "application-backup" && input.serverId) throw badRequest("A CraftPanel backup must be a global schedule");
     if (input.backupPassphrase && (input.action !== "application-backup" || !input.payload.encrypted)) throw badRequest("A backup passphrase needs an encrypted application-backup schedule");
     if (input.action === "announce" && !input.payload.message?.trim()) throw badRequest("Announcement text is required");
     if (input.action === "command" && !input.payload.command?.trim()) throw badRequest("Command is required");
@@ -205,7 +205,7 @@ export class ScheduleService {
     const running = () => this.servers.agent.isRunning(sid);
     switch (row.action) {
       case "application-backup":
-        if (this.appBackups.progress().running) return "SKIP:another application backup is already running";
+        if (this.appBackups.progress().running) return "SKIP:another CraftPanel backup is already running";
         return `Created ${await this.appBackups.run(payload.includeServers ?? true, SCHEDULER_ACTOR, { id: row.id, keep: payload.keep ?? 7 }, { encrypted: payload.encrypted, includeBackupHistory: payload.includeBackupHistory })}`;
       case "start":
         if (running()) return "SKIP:already running";

@@ -218,7 +218,10 @@ export interface InstallProgress {
 }
 
 /** Long operations the dashboard tracks as jobs (apps/api/src/services/jobs.ts). */
-export const JOB_KINDS = ["server.install", "server.backup", "server.restore", "app.backup"] as const;
+export const JOB_KINDS = [
+  "server.install", "server.backup", "server.restore", "app.backup",
+  "application.deploy", "application.update", "application.backup", "application.restore",
+] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 /** `interrupted`: the dashboard stopped while the job ran and it could not be resumed. */
 export type JobState = "running" | "succeeded" | "failed" | "interrupted";
@@ -226,8 +229,10 @@ export type JobState = "running" | "succeeded" | "failed" | "interrupted";
 export interface JobInfo {
   id: string;
   kind: JobKind;
-  /** null for application-wide jobs (application backups), which only owners see. */
+  /** null together with `applicationId` for jobs of CraftPanel itself (CraftPanel backups), which only owners see. */
   serverId: string | null;
+  /** The hosted application the job works on (Applications section). */
+  applicationId: string | null;
   title: string;
   actor: string | null;
   state: JobState;
@@ -269,6 +274,9 @@ export interface ActivityEvent {
   id: number;
   serverId: string | null;
   serverName?: string | null;
+  /** Set for events of a hosted application. */
+  applicationId?: string | null;
+  applicationName?: string | null;
   kind: string;
   level: "info" | "warn" | "error";
   message: string;

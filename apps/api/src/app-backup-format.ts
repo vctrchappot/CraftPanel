@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * An application backup is one zip file:
+ * A CraftPanel backup is one zip file:
  *   manifest.json                    what is inside (below)
  *   database.sqlite                  consistent copy of craftpanel.db (users, settings, servers, schedules, rules, ...)
  *   config/environment.env           the CRAFTPANEL_* settings the dashboard was started with

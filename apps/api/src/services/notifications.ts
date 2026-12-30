@@ -30,7 +30,7 @@ const TITLES: Record<string, string> = {
   "server.restart_failed": "Restart failed",
   "server.install_failed": "Installation failed",
   "backup.failed": "Backup failed",
-  "app-backup.failed": "Application backup failed",
+  "app-backup.failed": "CraftPanel backup failed",
   "schedule.error": "Scheduled task failed",
   "rule.failed": "Rule failed",
   "server.wake_failed": "Sleeping server could not wake up",

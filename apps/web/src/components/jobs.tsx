@@ -55,7 +55,7 @@ function JobRow({ job, serverName }: { job: JobInfo; serverName?: string }) {
   );
 }
 
-/** Long operations (installs, backups, restores, application backups) with live progress and how they ended. */
+/** Long operations (installs, backups, restores, CraftPanel backups) with live progress and how they ended. */
 export function JobList({ serverId, showServer }: { serverId?: string; showServer?: boolean }) {
   const [limit, setLimit] = React.useState(5);
   const servers = useServers();

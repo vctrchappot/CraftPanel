@@ -19,7 +19,7 @@ const KIND_LABEL: Partial<Record<BackupInfo["kind"], string>> = {
   "pre-update": "before an update",
   "pre-migration": "before a migration",
   "pre-delete": "before deletion",
-  application: "for an application backup",
+  application: "for a CraftPanel backup",
 };
 
 type BackupRow = typeof backups.$inferSelect;
@@ -221,7 +221,7 @@ export class BackupService {
     await this.create(server.id, "pre-restore", actor, "Automatic backup before restore");
   }
 
-  /** Drops a backup that only served as a part of something else (an application backup), without an audit entry. */
+  /** Drops a backup that only served as a part of something else (a CraftPanel backup), without an audit entry. */
   async discard(id: string) {
     const row = await this.get(id);
     await (await this.storage()).remove(row.storageKey);

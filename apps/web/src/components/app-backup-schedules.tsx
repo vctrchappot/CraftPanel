@@ -12,7 +12,7 @@ import { formatDateTime } from "@/lib/format";
 const key = ["application-backup-schedules"];
 const presets = [{ label: "Daily at 04:00", cron: "0 4 * * *" }, { label: "Every 6 hours", cron: "0 */6 * * *" }, { label: "Sundays at 03:00", cron: "0 3 * * 0" }];
 interface Draft { id?: string; name: string; cron: string; enabled: boolean; includeServers: boolean; includeBackupHistory: boolean; encrypted: boolean; passphrase: string; confirm: string; keep: number }
-const initial: Draft = { name: "Nightly application backup", cron: "0 4 * * *", enabled: true, includeServers: true, includeBackupHistory: false, encrypted: false, passphrase: "", confirm: "", keep: 7 };
+const initial: Draft = { name: "Nightly CraftPanel backup", cron: "0 4 * * *", enabled: true, includeServers: true, includeBackupHistory: false, encrypted: false, passphrase: "", confirm: "", keep: 7 };
 
 export function AppBackupSchedules() {
   const [draft, setDraft] = React.useState<Draft | null>(null);
@@ -24,7 +24,7 @@ export function AppBackupSchedules() {
   const remove = useAction((id: string) => api.del(`/api/schedules/${id}`), { success: "Schedule deleted", invalidate: [key] });
   return <div className="space-y-3 border-y border-border py-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <div><h3 className="text-sm font-medium">Automatic application backups</h3><p className="mt-1 text-xs text-muted-foreground">Run in this computer&apos;s local time while CraftPanel is running. Missed runs are not caught up.</p></div>
+      <div><h3 className="text-sm font-medium">Automatic CraftPanel backups</h3><p className="mt-1 text-xs text-muted-foreground">Run in this computer&apos;s local time while CraftPanel is running. Missed runs are not caught up.</p></div>
       <Button size="sm" variant="secondary" onClick={() => setDraft({ ...initial })}><Plus /> Add schedule</Button>
     </div>
     {!!q.data?.length && <Panel><ul className="divide-y divide-border">{q.data.map((s) => <li key={s.id} className="flex flex-wrap items-center gap-3 p-3 text-[13px]">
@@ -55,7 +55,7 @@ function ScheduleEditor({ draft, close }: { draft: Draft; close: () => void }) {
     return d.id ? api.put(`/api/schedules/${d.id}`, body) : api.post("/api/schedules", body);
   }, { success: "Backup schedule saved", invalidate: [key], onSuccess: close });
   return <Dialog open onOpenChange={(o) => !o && close()}><DialogContent>
-    <DialogHeader title={d.id ? "Edit application backup schedule" : "Schedule application backups"} />
+    <DialogHeader title={d.id ? "Edit CraftPanel backup schedule" : "Schedule CraftPanel backups"} />
     <Field label="Name" htmlFor="ab-name"><Input id="ab-name" value={d.name} maxLength={64} onChange={(e) => set("name", e.target.value)} /></Field>
     <Field label="Schedule" htmlFor="ab-cron" error={preview.data?.error} help={preview.data?.next.length ? `Next: ${preview.data.next.slice(0, 3).map(formatDateTime).join(" · ")}` : "Cron: minute hour day month weekday, in this computer's local time."}>
       <div className="space-y-2"><div className="flex flex-wrap gap-1.5">{presets.map((p) => <Button key={p.cron} size="sm" variant="secondary" onClick={() => set("cron", p.cron)}>{p.label}</Button>)}</div><Input id="ab-cron" value={d.cron} className="font-mono" onChange={(e) => set("cron", e.target.value)} /></div>
@@ -63,7 +63,7 @@ function ScheduleEditor({ draft, close }: { draft: Draft; close: () => void }) {
     <Field label="Backups to keep" htmlFor="ab-keep" help="Applies only to this schedule, after a successful backup."><Input id="ab-keep" type="number" min={1} max={1000} value={d.keep} onChange={(e) => set("keep", Number(e.target.value))} /></Field>
     <label className="flex items-center gap-2 text-[13px]"><Switch checked={d.includeServers} aria-label="Include server files and worlds in scheduled backups" onCheckedChange={(v) => set("includeServers", v)} />Include server files and worlds</label>
     <label className="flex items-center gap-2 text-[13px]"><Switch checked={d.includeBackupHistory} aria-label="Include earlier server backups in this schedule" onCheckedChange={(v) => set("includeBackupHistory", v)} />Include earlier server backups</label>
-    <label className="flex items-center gap-2 text-[13px]"><Switch checked={d.encrypted} aria-label="Encrypt scheduled application backups" onCheckedChange={(v) => set("encrypted", v)} />Encrypt with a passphrase</label>
+    <label className="flex items-center gap-2 text-[13px]"><Switch checked={d.encrypted} aria-label="Encrypt scheduled CraftPanel backups" onCheckedChange={(v) => set("encrypted", v)} />Encrypt with a passphrase</label>
     {d.encrypted && <>
       <Field label="Schedule passphrase" htmlFor="ab-schedule-passphrase" help="Stored privately on this computer, outside the backup. Enter it again after a move. Leave empty to keep the current passphrase."><Input id="ab-schedule-passphrase" type="password" autoComplete="new-password" minLength={10} maxLength={1024} value={d.passphrase} onChange={(e) => set("passphrase", e.target.value)} /></Field>
       <Field label="Confirm passphrase" htmlFor="ab-schedule-confirm" error={d.confirm && d.confirm !== d.passphrase ? "Passphrases do not match" : null}><Input id="ab-schedule-confirm" type="password" autoComplete="new-password" maxLength={1024} value={d.confirm} onChange={(e) => set("confirm", e.target.value)} /></Field>

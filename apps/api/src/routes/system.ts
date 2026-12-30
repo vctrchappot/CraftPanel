@@ -319,15 +319,15 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
       before: req.query.before ? Number(req.query.before) : undefined,
     });
   });
-  // Long operations: running ones first, then the newest. Application-wide jobs (application backups) are for owners.
+  // Long operations: running ones first, then the newest. Application-wide jobs (CraftPanel backups) are for owners.
   app.get<{ Querystring: { serverId?: string; limit?: string } }>("/api/jobs", async (req) => {
     const me = requirePermission(req, "server.view", req.query.serverId || undefined);
-    return ctx.jobs.list({ serverId: req.query.serverId || undefined, onlyServers: visibleServerIds(me), app: canAccess(me, "app.configure"), limit: Number(req.query.limit ?? 50) || 50 });
+    return ctx.jobs.list({ serverId: req.query.serverId || undefined, onlyServers: visibleServerIds(me), app: canAccess(me, "app.configure"), applications: canAccess(me, "application.view"), limit: Number(req.query.limit ?? 50) || 50 });
   });
   app.get<{ Params: { id: string } }>("/api/jobs/:id", async (req) => {
     const me = requirePermission(req, "server.view");
     const job = await ctx.jobs.get(req.params.id);
-    if (!job || (job.serverId ? !canSee(me, job.serverId) : !canAccess(me, "app.configure"))) throw notFound("Job");
+    if (!job || (job.applicationId ? !canAccess(me, "application.view") : job.serverId ? !canSee(me, job.serverId) : !canAccess(me, "app.configure"))) throw notFound("Job");
     return job;
   });
   app.get("/api/audit", async (req) => {

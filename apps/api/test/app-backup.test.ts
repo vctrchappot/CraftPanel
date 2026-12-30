@@ -23,7 +23,7 @@ describe("environment capture", () => {
   });
 });
 
-describe("application backup and import", () => {
+describe("CraftPanel backup and import", () => {
   let root: string;
   let ctx: AppContext;
   let app: FastifyInstance;
@@ -58,7 +58,7 @@ describe("application backup and import", () => {
     await fsp.rm(root, { recursive: true, force: true });
   });
 
-  it("restricts application backups to owners", async () => {
+  it("restricts CraftPanel backups to owners", async () => {
     expect((await app.inject({ method: "GET", url: "/api/app-backups" })).statusCode).toBe(401);
     await call("POST", "/api/users", { username: "viewer", password: "viewer-password-1", role: "viewer", serverScope: "all", serverRoles: {} });
     const login = await app.inject({ method: "POST", url: "/api/auth/login", payload: { username: "viewer", password: "viewer-password-1" } });

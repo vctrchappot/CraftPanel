@@ -44,7 +44,7 @@ export function SetupRestore({ needsToken, setupToken, onTokenChange, onBack }: 
   const busy = uploading || (!!token && !state.data?.error && !state.error);
   const tooLarge = !!file && file.size > 2 * 1024 ** 3;
   return <div className="space-y-4">
-    <p className="text-sm text-muted-foreground">Restore an application backup from Settings → Backups. Its accounts, settings, servers and any included backup history become this installation.</p>
+    <p className="text-sm text-muted-foreground">Restore a CraftPanel backup from Settings → Backups. Its accounts, settings, servers and any included backup history become this installation.</p>
     <form className="space-y-4" onSubmit={async (event) => {
       event.preventDefault();
       if (!file) return;
@@ -59,7 +59,7 @@ export function SetupRestore({ needsToken, setupToken, onTokenChange, onBack }: 
       finally { setUploading(false); }
     }}>
       {needsToken && <Field label="Setup token" htmlFor="restore-setup-token" help="From the CraftPanel log or setup-token.txt on this computer."><Input id="restore-setup-token" value={setupToken} onChange={(e) => onTokenChange(e.target.value)} disabled={busy} required autoComplete="off" /></Field>}
-      <Field label="Application backup" htmlFor="restore-file" help="A .zip or encrypted .cpbackup file, up to 2 GB."><Input id="restore-file" type="file" accept=".zip,.cpbackup,application/zip,application/octet-stream" disabled={busy} required onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
+      <Field label="CraftPanel backup" htmlFor="restore-file" help="A .zip or encrypted .cpbackup file, up to 2 GB."><Input id="restore-file" type="file" accept=".zip,.cpbackup,application/zip,application/octet-stream" disabled={busy} required onChange={(e) => setFile(e.target.files?.[0] ?? null)} /></Field>
       <Field label="Backup passphrase (if encrypted)" htmlFor="restore-passphrase"><Input id="restore-passphrase" type="password" autoComplete="off" maxLength={1024} value={passphrase} disabled={busy} onChange={(e) => setPassphrase(e.target.value)} /></Field>
       {tooLarge && <Callout variant="warning" title="Use offline import for this file">For backups over 2 GB, stop CraftPanel and its runtime and run <code className="break-all">node apps/api/dist/index.js import-backup &lt;file&gt; [--passphrase-file &lt;file&gt;]</code> as the dashboard&apos;s account.</Callout>}
       {(error || state.data?.error) && <Callout variant="danger" title="Restoration failed">{error ?? state.data?.error}{state.data?.recoveryRequired && <p className="mt-2">Restart CraftPanel to recover the previous installation. Its recovery files have been kept.</p>}</Callout>}

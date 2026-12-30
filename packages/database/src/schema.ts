@@ -141,6 +141,7 @@ export const events = sqliteTable(
   {
     id: integer("id").primaryKey({ autoIncrement: true }),
     serverId: text("server_id"),
+    applicationId: text("application_id"),
     kind: text("kind").notNull(),
     level: text("level", { enum: ["info", "warn", "error"] }).notNull().default("info"),
     message: text("message").notNull(),
@@ -188,6 +189,7 @@ export const backups = sqliteTable(
 export const schedules = sqliteTable("schedules", {
   id: text("id").primaryKey(),
   serverId: text("server_id"),
+  applicationId: text("application_id"),
   name: text("name").notNull(),
   cron: text("cron").notNull(),
   action: text("action").notNull(),
@@ -308,6 +310,7 @@ export const jobs = sqliteTable(
     id: text("id").primaryKey(),
     kind: text("kind").notNull(),
     serverId: text("server_id"),
+    applicationId: text("application_id"),
     title: text("title").notNull(),
     actor: text("actor"),
     state: text("state", { enum: ["running", "succeeded", "failed", "interrupted"] }).notNull(),
@@ -322,6 +325,130 @@ export const jobs = sqliteTable(
   },
   (t) => [index("jobs_state_idx").on(t.state), index("jobs_server_idx").on(t.serverId, t.startedAt), index("jobs_started_idx").on(t.startedAt)],
 );
+
+/**
+ * Hosted applications (docs/architecture/applications.md): containers next to the game servers. Everything about how one
+ * runs is in `definition` (see `applicationDefinitionSchema` in @craftpanel/shared); Minecraft servers are never in here.
+ */
+export const applications = sqliteTable("applications", {
+  id: text("id").primaryKey(),
+  /** The computer it runs on; only this one so far. */
+  hostId: text("host_id").notNull().default("local"),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  source: text("source", { enum: ["image", "compose", "blueprint"] }).notNull(),
+  blueprint: text("blueprint"),
+  definition: text("definition").notNull(),
+  /** The revision that runs; null until the first deployment succeeded. */
+  revisionId: text("revision_id"),
+  /** Docker volume in use per volume name, as JSON; a restore switches to new ones. */
+  volumes: text("volumes").notNull().default("{}"),
+  autoStart: integer("auto_start", { mode: "boolean" }).notNull().default(true),
+  desiredRunning: integer("desired_running", { mode: "boolean" }).notNull().default(false),
+  lastStatus: text("last_status").notNull().default("stopped"),
+  lastError: text("last_error"),
+  /** Newer images were found for a tag, as JSON { image: digest }. */
+  updates: text("updates").notNull().default("{}"),
+  updatesCheckedAt: integer("updates_checked_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+/** What was deployed when: never changed afterwards, so an update can go back to the one before. */
+export const applicationRevisions = sqliteTable(
+  "application_revisions",
+  {
+    id: text("id").primaryKey(),
+    applicationId: text("application_id").notNull().references(() => applications.id, { onDelete: "cascade" }),
+    number: integer("number").notNull(),
+    definition: text("definition").notNull(),
+    /** Digest per image reference, as JSON. */
+    images: text("images").notNull(),
+    reason: text("reason", { enum: ["create", "configure", "update", "restore", "rollback"] }).notNull(),
+    state: text("state", { enum: ["deploying", "active", "replaced", "failed"] }).notNull(),
+    error: text("error"),
+    actor: text("actor"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("application_revisions_number_idx").on(t.applicationId, t.number)],
+);
+
+/** Values an application's definition refers to by name; encrypted, never sent back to the browser. */
+export const applicationSecrets = sqliteTable(
+  "application_secrets",
+  {
+    applicationId: text("application_id").notNull().references(() => applications.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    value: text("value").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.applicationId, t.name] })],
+);
+
+export const applicationBackups = sqliteTable(
+  "application_backups",
+  {
+    id: text("id").primaryKey(),
+    applicationId: text("application_id").notNull(),
+    filename: text("filename").notNull(),
+    storageKey: text("storage_key").notNull(),
+    size: integer("size").notNull().default(0),
+    sha256: text("sha256"),
+    kind: text("kind", { enum: ["manual", "scheduled", "pre-update", "pre-restore", "pre-delete", "craftpanel"] }).notNull(),
+    status: text("status", { enum: ["running", "completed", "failed"] }).notNull(),
+    error: text("error"),
+    note: text("note"),
+    revisionId: text("revision_id"),
+    createdAt: integer("created_at").notNull(),
+    completedAt: integer("completed_at"),
+  },
+  (t) => [index("application_backups_idx").on(t.applicationId, t.createdAt)],
+);
+
+/** Internet access of one published port. */
+export const applicationTunnels = sqliteTable(
+  "application_tunnels",
+  {
+    applicationId: text("application_id").notNull().references(() => applications.id, { onDelete: "cascade" }),
+    /** The port on this computer, e.g. "tcp:8080". */
+    port: text("port").notNull(),
+    provider: text("provider", { enum: ["vps", "upnp", "manual"] }).notNull(),
+    publicPort: integer("public_port"),
+    address: text("address"),
+    /** The rule the router was asked for, so it can be taken back after a change. */
+    mapped: text("mapped"),
+  },
+  (t) => [primaryKey({ columns: [t.applicationId, t.port, t.provider] })],
+);
+
+/** Like metric_buckets, for hosted applications. */
+export const applicationMetricBuckets = sqliteTable(
+  "application_metric_buckets",
+  {
+    applicationId: text("application_id").notNull(),
+    resolution: integer("resolution").notNull(),
+    ts: integer("ts").notNull(),
+    cpuSum: real("cpu_sum").notNull().default(0),
+    cpuN: integer("cpu_n").notNull().default(0),
+    cpuMax: real("cpu_max"),
+    memorySum: real("memory_sum").notNull().default(0),
+    memoryN: integer("memory_n").notNull().default(0),
+    memoryMax: real("memory_max"),
+    /** Bytes received and sent in the bucket. */
+    rxBytes: real("rx_bytes").notNull().default(0),
+    txBytes: real("tx_bytes").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.applicationId, t.resolution, t.ts] }), index("application_metric_buckets_age_idx").on(t.resolution, t.ts)],
+);
+
+/** Sign-ins for private image registries; the token is encrypted. */
+export const registries = sqliteTable("registries", {
+  id: text("id").primaryKey(),
+  host: text("host").notNull().unique(),
+  username: text("username").notNull(),
+  token: text("token").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
 
 export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(),

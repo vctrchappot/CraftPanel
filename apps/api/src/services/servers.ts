@@ -73,6 +73,8 @@ export class ServerService {
     deleted: [] as ((id: string) => Promise<void>)[],
     /** Port or bind address changed. */
     addressChanged: [] as ((row: ServerRow) => Promise<void>)[],
+    /** Names whatever else than a server holds a TCP port on this computer. */
+    portOwner: [] as ((port: number) => Promise<string | null>)[],
   };
 
   constructor(
@@ -309,6 +311,7 @@ export class ServerService {
 
     const existing = await this.rows();
     if (existing.some((s) => s.port === input.port)) throw conflict(`Port ${input.port} is already assigned to another CraftPanel server`, "Choose a different port, e.g. " + (Math.max(...existing.map((s) => s.port)) + 1));
+    await this.checkForeignPort(input.port);
     if (!(await isPortAvailable(input.port))) throw conflict(`Port ${input.port} is in use by another program on this machine`);
 
     let directory: string;
@@ -722,6 +725,14 @@ export class ServerService {
     if (this.agent.status(row.id) === "running") await this.agent.send(row.id, infoStorageCommand(details));
   }
 
+  /** Hosted applications keep their ports while they are stopped, when nothing listens on them. */
+  private async checkForeignPort(port: number) {
+    for (const hook of this.hooks.portOwner) {
+      const owner = await hook(port);
+      if (owner) throw conflict(`Port ${port} is used by the application "${owner}"`, "Choose a different port.");
+    }
+  }
+
   async update(id: string, patch: Partial<Pick<ServerRow, "name" | "description" | "memoryMb" | "jvmArgs" | "javaPath" | "autoStart" | "networkMode" | "bindAddress" | "port" | "infoCommand" | "limitMemoryMb" | "limitCpuPercent" | "limitProcesses">>, actor: Actor) {
     const row = await this.row(id);
     const merged = { ...row, ...patch };
@@ -731,6 +742,7 @@ export class ServerService {
     if (patch.port !== undefined && patch.port !== row.port) {
       const others = (await this.rows()).filter((s) => s.id !== id);
       if (others.some((s) => s.port === patch.port)) throw conflict(`Port ${patch.port} is used by another CraftPanel server`);
+      await this.checkForeignPort(patch.port);
       if (!this.agent.isRunning(id) && !(await isPortAvailable(patch.port))) throw conflict(`Port ${patch.port} is in use on this machine`);
     }
     if (patch.memoryMb !== undefined) {
@@ -883,7 +895,7 @@ export class ServerService {
    * Reconcile persisted state with reality after CraftPanel starts. A DB
    * record saying "running" proves nothing; we check the PID.
    */
-  /** Servers an application backup was imported for: their game files are downloaded again before anything starts them. */
+  /** Servers a CraftPanel backup was imported for: their game files are downloaded again before anything starts them. */
   private async importedServers(): Promise<Set<string>> {
     try {
       const { servers: ids } = JSON.parse(await fsp.readFile(path.join(this.config.layout.root, "import", "reinstall.json"), "utf8")) as { servers: unknown };
