@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { Dices, Plus, Trash2 } from "lucide-react";
-import { Button, Field, Input, NativeSelect, SegmentedControl, Switch, Textarea, Tooltip } from "@craftpanel/ui";
+import { Button, cn, Field, Input, NativeSelect, SegmentedControl, Switch, Textarea, Tooltip } from "@craftpanel/ui";
 import {
   applicationDefinitionSchema, applicationServiceSchema, DEFAULT_APP_MEMORY_MB, DEFAULT_APP_PROCESSES, literalValue, plainValue, SECRET_NAME,
   type ApplicationDefinition, type ApplicationDefinitionInput, type ApplicationPort, type ApplicationService,
@@ -81,10 +81,12 @@ export function fromDraft(draft: Draft, stored: string[] = []): { definition: Ap
 const WORDS: Record<string, string> = { env: "variables", ports: "ports", host: "port on this computer", container: "port", volumes: "storage", image: "image", memoryMb: "memory", cpuPercent: "CPU", path: "folder", name: "name", stopGraceSeconds: "stop time", user: "user" };
 
 /** The form for everything an application consists of. Several services are edited one at a time. */
-export function DefinitionEditor({ draft, onChange, applicationId, limits = true, hostFolders = [], suggestions = [] }: {
+export function DefinitionEditor({ draft, onChange, applicationId, platform, limits = true, hostFolders = [], suggestions = [] }: {
   draft: Draft;
   onChange: (d: Draft) => void;
   applicationId?: string;
+  /** The connected platform it runs on, by name; that one decides about ports on its side and keeps the secrets. */
+  platform?: string;
   limits?: boolean;
   /** Folders of this computer the administrator allows. */
   hostFolders?: string[];
@@ -109,7 +111,7 @@ export function DefinitionEditor({ draft, onChange, applicationId, limits = true
           )}
         </div>
       )}
-      <ServiceForm key={i} service={service} onChange={set} applicationId={applicationId} limits={limits} hostFolders={hostFolders} suggestions={suggestions} />
+      <ServiceForm key={i} service={service} onChange={set} applicationId={applicationId} platform={platform} limits={limits || !!platform} hostFolders={platform ? [] : hostFolders} suggestions={suggestions} />
     </div>
   );
 }
@@ -133,7 +135,7 @@ const RemoveRow = ({ label, onClick }: { label: string; onClick: () => void }) =
   <Button type="button" variant="ghost" size="icon-sm" className="mt-0.5" aria-label={label} onClick={onClick}><Trash2 /></Button>
 );
 
-function ServiceForm({ service, onChange, applicationId, limits, hostFolders, suggestions }: { service: ServiceDraft; onChange: (s: ServiceDraft) => void; applicationId?: string; limits: boolean; hostFolders: string[]; suggestions: string[] }) {
+function ServiceForm({ service, onChange, applicationId, platform, limits, hostFolders, suggestions }: { service: ServiceDraft; onChange: (s: ServiceDraft) => void; applicationId?: string; platform?: string; limits: boolean; hostFolders: string[]; suggestions: string[] }) {
   const id = React.useId();
   const s = service.base;
   const ownCheck = React.useRef(s.healthcheck === "none" ? null : s.healthcheck);
@@ -146,7 +148,7 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
     const p = s.ports[at]!;
     const host = exposure === "internal" ? null : (p.host ?? p.container);
     base({ ports: replace(s.ports, at, { exposure, host, web: exposure !== "internal" && p.web }) });
-    if (exposure === "internal" || p.host !== null) return;
+    if (platform || exposure === "internal" || p.host !== null) return;
     const free = await freePort(p.container, p.protocol, applicationId);
     const now = latest.current.base.ports;
     // Only if nobody typed something else meanwhile.
@@ -156,13 +158,13 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
 
   return (
     <div className="space-y-8">
-      <Group title="Ports" help="Who can reach the application, and where." action={<Button type="button" size="xs" variant="secondary" onClick={() => base({ ports: [...s.ports, { container: 8080, protocol: "tcp", host: null, exposure: "internal", label: "", web: false }] })}><Plus /> Add port</Button>}>
+      <Group title="Ports" help={platform ? `Which ports can be reached. ${platform} decides where they answer.` : "Who can reach the application, and where."} action={<Button type="button" size="xs" variant="secondary" onClick={() => base({ ports: [...s.ports, { container: 8080, protocol: "tcp", host: null, exposure: "internal", label: "", web: false }] })}><Plus /> Add port</Button>}>
         {!s.ports.length && <p className="text-[13px] text-muted-foreground">No ports. Fine for programs that only connect outwards, such as a bot.</p>}
         <ul className="divide-y divide-border rounded-lg border border-border empty:hidden">
           {s.ports.map((p, j) => (
-            <li key={j} className="grid grid-cols-2 items-end gap-3 p-3 sm:grid-cols-[6.5rem_5.5rem_minmax(0,1fr)_7rem_auto]">
+            <li key={j} className={cn("grid grid-cols-2 items-end gap-3 p-3", platform ? "sm:grid-cols-[6.5rem_5.5rem_minmax(0,1fr)_auto]" : "sm:grid-cols-[6.5rem_5.5rem_minmax(0,1fr)_7rem_auto]")}>
               <Field label="Port inside" htmlFor={`${id}-in-${j}`}>
-                <Input id={`${id}-in-${j}`} type="number" min={1} max={65535} value={p.container || ""} onChange={(e) => base({ ports: replace(s.ports, j, { container: Number(e.target.value) }) })} />
+                <Input id={`${id}-in-${j}`} type="number" min={1} max={65535} value={p.container || ""} onChange={(e) => { const container = Number(e.target.value); base({ ports: replace(s.ports, j, { container, ...(platform && p.host !== null ? { host: container } : {}) }) }); }} />
               </Field>
               <Field label="Type" htmlFor={`${id}-pr-${j}`}>
                 <NativeSelect id={`${id}-pr-${j}`} value={p.protocol} onChange={(e) => base({ ports: replace(s.ports, j, { protocol: e.target.value as "tcp" | "udp", web: false }) })}>
@@ -171,13 +173,15 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
                 </NativeSelect>
               </Field>
               <Field label="Reachable from" htmlFor={`${id}-ex-${j}`} className="col-span-2 sm:col-span-1">
-                <NativeSelect id={`${id}-ex-${j}`} value={p.exposure} onChange={(e) => void setExposure(j, e.target.value as ApplicationPort["exposure"])}>
-                  {(["internal", "local", "network"] as const).map((x) => <option key={x} value={x}>{EXPOSURE_LABEL[x]}</option>)}
+                <NativeSelect id={`${id}-ex-${j}`} value={platform && p.exposure !== "internal" ? "local" : p.exposure} onChange={(e) => void setExposure(j, e.target.value as ApplicationPort["exposure"])}>
+                  {platform
+                    ? <><option value="internal">{EXPOSURE_LABEL.internal}</option><option value="local">{platform}&apos;s network</option></>
+                    : (["internal", "local", "network"] as const).map((x) => <option key={x} value={x}>{EXPOSURE_LABEL[x]}</option>)}
                 </NativeSelect>
               </Field>
-              <Field label="On port" htmlFor={`${id}-out-${j}`}>
+              {!platform && <Field label="On port" htmlFor={`${id}-out-${j}`}>
                 <Input id={`${id}-out-${j}`} type="number" min={1} max={65535} disabled={p.exposure === "internal"} value={p.host || ""} onChange={(e) => base({ ports: replace(s.ports, j, { host: Number(e.target.value) }) })} />
-              </Field>
+              </Field>}
               <div className="flex justify-end"><RemoveRow label={`Remove port ${p.container}`} onClick={() => base({ ports: s.ports.filter((_, k) => k !== j) })} /></div>
               {p.protocol === "tcp" && p.exposure !== "internal" && (
                 <label className="col-span-full flex items-center gap-2 text-[13px] text-muted-foreground">
@@ -188,7 +192,7 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
             </li>
           ))}
         </ul>
-        {s.ports.some((p) => p.exposure === "network") && <p className="text-xs text-muted-foreground">Docker opens network ports past this computer's own firewall (ufw). Choose “This computer” for anything that only your servers use, such as a database.</p>}
+        {!platform && s.ports.some((p) => p.exposure === "network") && <p className="text-xs text-muted-foreground">Docker opens network ports past this computer's own firewall (ufw). Choose “This computer” for anything that only your servers use, such as a database.</p>}
       </Group>
 
       <Group title="Storage" help="Folders that are kept when the application is updated, and that backups contain." action={<Button type="button" size="xs" variant="secondary" onClick={() => base({ volumes: [...s.volumes, { name: freeName(s.volumes.map((v) => v.name)), path: "", readOnly: false }] })}><Plus /> Add folder</Button>}>
@@ -217,7 +221,7 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
                 onChange={(x) => env(j, { value: x.target.value })}
                 className="font-mono text-[13px]"
               />
-              {e.kind === "secret" && e.secret && applicationId && <div className="mt-1 text-xs"><StoredValue applicationId={applicationId} name={e.secret} /></div>}
+              {e.kind === "secret" && e.secret && applicationId && !platform && <div className="mt-1 text-xs"><StoredValue applicationId={applicationId} name={e.secret} /></div>}
               {e.kind === "reference" && <p className="mt-1 text-xs text-muted-foreground">Contains stored values such as {"${NAME}"}.</p>}
             </div>
             {e.kind === "reference" ? <span /> : (
@@ -233,11 +237,11 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
 
       <Group title="Limits" help={limits ? "Protects your game servers: the application can't use more than this." : "This computer's Docker can't enforce limits."}>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Memory (MB)" htmlFor={`${id}-mem`} help={s.memoryMb === 0 ? "No limit" : "0 for no limit"}>
+          <Field label="Memory (MB)" htmlFor={`${id}-mem`} help={s.memoryMb === 0 ? "No limit" : platform ? undefined : "0 for no limit"}>
             <Input id={`${id}-mem`} type="number" min={0} step={128} disabled={!limits} placeholder={String(DEFAULT_APP_MEMORY_MB)} value={s.memoryMb ?? ""} onChange={(e) => base({ memoryMb: e.target.value === "" ? null : Number(e.target.value) })} />
           </Field>
-          <Field label="CPU cores" htmlFor={`${id}-cpu`} help="Empty for no limit">
-            <Input id={`${id}-cpu`} type="number" min={0.05} step={0.25} disabled={!limits} placeholder="No limit" value={s.cpuPercent === null ? "" : s.cpuPercent / 100} onChange={(e) => base({ cpuPercent: e.target.value === "" ? null : Math.round(Number(e.target.value) * 100) })} />
+          <Field label="CPU cores" htmlFor={`${id}-cpu`} help={platform ? undefined : "Empty for no limit"}>
+            <Input id={`${id}-cpu`} type="number" min={0.05} step={0.25} disabled={!limits} placeholder={platform ? "Default" : "No limit"} value={s.cpuPercent === null ? "" : s.cpuPercent / 100} onChange={(e) => base({ cpuPercent: e.target.value === "" ? null : Math.round(Number(e.target.value) * 100) })} />
           </Field>
         </div>
       </Group>
@@ -249,9 +253,9 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
         <Field label="Command" htmlFor={`${id}-cmd`} help="One argument per line. Empty for what the image starts by itself.">
           <Textarea id={`${id}-cmd`} rows={2} value={service.command} onChange={(e) => onChange({ ...service, command: e.target.value })} className="font-mono text-[13px]" />
         </Field>
-        <Field label="Entrypoint" htmlFor={`${id}-entry`} help="One argument per line. Empty for the image's own.">
+        {(!platform || service.entrypoint) && <Field label="Entrypoint" htmlFor={`${id}-entry`} help="One argument per line. Empty for the image's own.">
           <Textarea id={`${id}-entry`} rows={2} value={service.entrypoint} onChange={(e) => onChange({ ...service, entrypoint: e.target.value })} className="font-mono text-[13px]" />
-        </Field>
+        </Field>}
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="User" htmlFor={`${id}-user`} help="Such as 1000:1000">
             <Input id={`${id}-user`} value={s.user ?? ""} placeholder="Image's own" onChange={(e) => base({ user: e.target.value.trim() || null })} className="font-mono text-[13px]" />
@@ -259,7 +263,7 @@ function ServiceForm({ service, onChange, applicationId, limits, hostFolders, su
           <Field label="Time to stop (s)" htmlFor={`${id}-stop`} help="Then it is ended by force">
             <Input id={`${id}-stop`} type="number" min={1} max={600} value={s.stopGraceSeconds || ""} onChange={(e) => base({ stopGraceSeconds: Number(e.target.value) })} />
           </Field>
-          <Field label="Processes" htmlFor={`${id}-pids`} help="0 for no limit">
+          <Field label="Processes" htmlFor={`${id}-pids`} help={platform ? undefined : "0 for no limit"}>
             <Input id={`${id}-pids`} type="number" min={0} placeholder={String(DEFAULT_APP_PROCESSES)} value={s.processes ?? ""} onChange={(e) => base({ processes: e.target.value === "" ? null : Number(e.target.value) })} />
           </Field>
         </div>

@@ -18,20 +18,22 @@ const KIND_LABEL: Record<ApplicationBackupInfo["kind"], string> = {
   "pre-restore": "Before restore",
   "pre-delete": "Before delete",
   craftpanel: "CraftPanel backup",
+  platform: "Backup",
 };
 
-export function ApplicationBackupTable({ backups, showApplication }: { backups: ApplicationBackupInfo[]; showApplication?: boolean }) {
-  const canRestore = useCan("application.restore");
-  const canDelete = useCan("application.delete");
+export function ApplicationBackupTable({ backups, showApplication, application: a }: { backups: ApplicationBackupInfo[]; showApplication?: boolean; application?: ApplicationDetail }) {
+  const canRestore = useCan("application.restore") && (a?.capabilities.backupRestore ?? true);
+  const canDelete = useCan("application.delete") && (a?.capabilities.backupDelete ?? true);
+  const base = a?.host ? `/api/applications/${a.id}/backups` : "/api/application-backups";
   const router = useRouter();
   const [restoring, setRestoring] = React.useState<ApplicationBackupInfo | null>(null);
   const [deleting, setDeleting] = React.useState<ApplicationBackupInfo | null>(null);
   const inv = [["application-backups"], ["applications"]];
-  const restore = useAction((id: string) => api.post<{ applicationId: string }>(`/api/application-backups/${id}/restore`), {
+  const restore = useAction((id: string) => api.post<{ applicationId: string }>(`${base}/${id}/restore`), {
     success: "Restoring the backup…", invalidate: inv,
     onSuccess: (r) => { if (showApplication) router.push(`/application/?id=${r.applicationId}`); },
   });
-  const remove = useAction((id: string) => api.del(`/api/application-backups/${id}`), { success: "Backup deleted", invalidate: inv });
+  const remove = useAction((id: string) => api.del(`${base}/${id}`), { success: "Backup deleted", invalidate: inv });
   return (
     <Panel className="overflow-x-auto">
       <table className="w-full min-w-[520px] text-[13px]">
@@ -50,7 +52,7 @@ export function ApplicationBackupTable({ backups, showApplication }: { backups: 
             <tr key={b.id}>
               {showApplication && <td className="px-4 py-3 font-medium">{b.applicationName ?? "Deleted application"}</td>}
               <td className="px-4 py-3" title={formatDateTime(b.createdAt)}>{timeAgo(b.createdAt)}</td>
-              <td className="px-4 py-3 text-muted-foreground">{KIND_LABEL[b.kind]}</td>
+              <td className="px-4 py-3 text-muted-foreground">{b.reason ?? KIND_LABEL[b.kind]}</td>
               <td className="px-4 py-3 tabular-nums">{b.status === "completed" ? formatBytes(b.size) : "—"}</td>
               <td className="px-4 py-3">
                 {b.status === "completed" ? <Badge variant="success"><CheckCircle2 /> Complete</Badge> : b.status === "failed" ? <Badge variant="danger">Failed</Badge> : <Badge>Working…</Badge>}
@@ -65,7 +67,7 @@ export function ApplicationBackupTable({ backups, showApplication }: { backups: 
                     <DropdownMenuContent>
                       {canRestore && b.status === "completed" && (
                         <>
-                          <DropdownMenuItem onSelect={() => downloadUrl(`/api/application-backups/${b.id}/download`)}><Download /> Download</DropdownMenuItem>
+                          {b.kind !== "platform" && <DropdownMenuItem onSelect={() => downloadUrl(`/api/application-backups/${b.id}/download`)}><Download /> Download</DropdownMenuItem>}
                           <DropdownMenuItem onSelect={() => setRestoring(b)}><History /> Restore…</DropdownMenuItem>
                         </>
                       )}
@@ -89,27 +91,30 @@ export function ApplicationBackupTable({ backups, showApplication }: { backups: 
         title="Restore this backup?"
         description={showApplication
           ? `The application comes back with its settings and data from ${formatDateTime(restoring?.createdAt)}.`
+          : a?.host ? `The stored data goes back to ${formatDateTime(restoring?.createdAt)}. ${a.host.name} backs up the current data first, and it stays in use if the restore doesn't work.`
           : `Settings and stored data go back to ${formatDateTime(restoring?.createdAt)}. The current state is backed up first, and it stays in use if the restore doesn't work.`}
         confirmLabel="Restore"
         destructive={!showApplication}
         onConfirm={() => restore.mutateAsync(restoring!.id)}
       />
-      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Delete backup?" description="The backup file is permanently removed." destructive confirmLabel="Delete" onConfirm={() => remove.mutateAsync(deleting!.id)} />
+      <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title="Delete backup?" description="The backup is permanently removed." destructive confirmLabel="Delete" onConfirm={() => remove.mutateAsync(deleting!.id)} />
     </Panel>
   );
 }
 
 export function BackupsTab({ application: a }: { application: ApplicationDetail }) {
   const q = useQuery({ queryKey: ["application-backups", a.id], queryFn: () => api.get<ApplicationBackupInfo[]>(`/api/applications/${a.id}/backups`) });
-  const canCreate = useCan("application.backup");
+  const canCreate = useCan("application.backup") && a.capabilities.backupCreate;
   const create = useAction(() => api.post(`/api/applications/${a.id}/backups`), { success: "Backup started", invalidate: [["application-backups", a.id]] });
   return (
     <Section
       title="Backups"
-      description="Settings and stored data in one file; passwords stay encrypted in it. The application stops for a moment, so that the copy is complete. CraftPanel also backs up before every update."
+      description={a.host
+        ? `The stored data, made and kept by ${a.host.name}. The application stops for a moment, so that the copy is complete.`
+        : "Settings and stored data in one file; passwords stay encrypted in it. The application stops for a moment, so that the copy is complete. CraftPanel also backs up before every update."}
       actions={canCreate && <Button size="sm" onClick={() => create.mutate()} loading={create.isPending} disabled={!a.revision || a.status === "deploying"}><Archive /> Back up now</Button>}
     >
-      {q.data?.length ? <ApplicationBackupTable backups={q.data} /> : <EmptyState icon={<Archive />} title="No backups yet" description="Create one now, or schedule them under Automation." />}
+      {q.data?.length ? <ApplicationBackupTable backups={q.data} application={a} /> : <EmptyState icon={<Archive />} title="No backups yet" description={a.capabilities.backupCreate ? "Create one now, or schedule them under Automation." : undefined} />}
     </Section>
   );
 }

@@ -22,6 +22,7 @@ const APP_META: Record<ApplicationStatus, Meta> = {
   starting: META.starting,
   stopping: META.stopping,
   stopped: META.stopped,
+  waiting: { label: "Waiting", dot: "bg-status-starting", variant: "warning" },
   deploying: { label: "Setting up", dot: "bg-status-starting animate-pulse", variant: "info" },
   unhealthy: { label: "Not healthy", dot: "bg-status-crashed", variant: "danger" },
   failed: { label: "Failed", dot: "bg-status-crashed", variant: "danger" },

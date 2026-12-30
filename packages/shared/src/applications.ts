@@ -221,6 +221,8 @@ export interface ApplicationCapabilities {
   updates: boolean;
   limits: boolean;
   connect: boolean;
+  /** It can be started, stopped and restarted. */
+  control: boolean;
   logs: boolean;
   metrics: boolean;
   /** Its settings can be changed after it was created. */
@@ -248,6 +250,7 @@ export function applicationCapabilities(d: ApplicationDefinition, o: { limits: b
     updates: d.services.some((s) => parseImage(s.image).tag !== null && parseImage(s.image).digest === null),
     limits: o.limits,
     connect: o.connect,
+    control: true,
     logs: true,
     metrics: true,
     configure: true,

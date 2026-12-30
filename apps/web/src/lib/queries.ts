@@ -34,8 +34,8 @@ export function useApplicationsState() {
     queryKey: ["applications-state"],
     queryFn: () => api.get<ApplicationsState>("/api/applications/state"),
     enabled: can,
-    // While Docker doesn't answer, notice soon when it is back.
-    refetchInterval: (q) => (q.state.data?.enabled ? (q.state.data.engine.connected ? 60_000 : 5_000) : false),
+    // While Docker or a platform doesn't answer, notice soon when it is back.
+    refetchInterval: (q) => { const s = q.state.data; return s?.enabled ? (s.engine.connected && s.hosts.every((h) => h.connected || h.paused) ? 60_000 : 5_000) : false; },
   });
 }
 

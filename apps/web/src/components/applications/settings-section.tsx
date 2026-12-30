@@ -9,6 +9,7 @@ import { api } from "@/lib/api";
 import { useAction, useApplications, useApplicationsState } from "@/lib/queries";
 import { formatDate } from "@/lib/format";
 import { EngineProblem } from "./parts";
+import { Platforms } from "./platforms";
 
 /** Settings → Applications: switch the section on, see whether Docker is there, sign in to registries. */
 export function ApplicationSettings() {
@@ -28,7 +29,7 @@ export function ApplicationSettings() {
           <div className="flex items-start justify-between gap-6 p-4">
             <div>
               <p className="text-[13px] font-medium">Host applications next to your servers</p>
-              <p className="mt-0.5 text-[13px] text-muted-foreground">Databases for plugins, bots, status pages or other game servers, from container images. Needs Docker on this computer. Your Minecraft servers keep running without it.</p>
+              <p className="mt-0.5 text-[13px] text-muted-foreground">Databases for plugins, bots, status pages or other game servers, from container images. Needs Docker on this computer, or a connected platform. Your Minecraft servers keep running without it.</p>
             </div>
             <Switch checked={on} disabled={toggle.isPending} onCheckedChange={(v) => (v || !running.length ? toggle.mutate(v) : setConfirmOff(true))} aria-label="Applications" />
           </div>
@@ -38,6 +39,7 @@ export function ApplicationSettings() {
         </Panel>
         {on && <EngineProblem state={state.data} />}
       </Section>
+      {on && <Platforms />}
       {on && <Registries />}
       <ConfirmDialog
         open={confirmOff}

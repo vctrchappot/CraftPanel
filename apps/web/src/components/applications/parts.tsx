@@ -3,7 +3,7 @@
 import * as React from "react";
 import { Database, Gamepad2, Package, Wrench } from "lucide-react";
 import { Button, Callout, cn } from "@craftpanel/ui";
-import { blueprint, type ApplicationPort, type ApplicationsState, type ApplicationSummary, type Blueprint } from "@craftpanel/shared";
+import { blueprint, type ApplicationEndpoint, type ApplicationHostRef, type ApplicationPort, type ApplicationsState, type ApplicationSummary, type Blueprint } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/queries";
 import { CopyButton } from "../copy-button";
@@ -53,6 +53,18 @@ export function EngineProblem({ state, className }: { state: ApplicationsState |
     </Callout>
   );
 }
+
+/** A platform is paused or doesn't answer. Silence says nothing about what runs there. */
+export function HostProblem({ host: h, className }: { host: ApplicationHostRef | undefined; className?: string }) {
+  if (!h || (h.connected && !h.paused)) return null;
+  return h.paused
+    ? <Callout title={`${h.name} is paused`} className={className}>CraftPanel doesn&apos;t talk to it until an owner resumes it under Settings. What runs there keeps running.</Callout>
+    : <Callout variant="warning" title={h.problem ?? `No connection to ${h.name}`} className={className}>{h.hint && `${h.hint} `}What runs there keeps running.</Callout>;
+}
+
+/** An address of a connected platform, ready to copy; a path-less host is still being assigned. */
+export const endpointText = (e: ApplicationEndpoint) => (e.url ?? (e.host ? `${e.host.includes(":") ? `[${e.host}]` : e.host}:${e.port}` : `Port ${e.port}`));
+export const SCOPE_LABEL: Record<ApplicationEndpoint["scope"], string> = { private: "Private network", network: "Network", public: "Internet" };
 
 /** A stored value: hidden until asked for. Asking is recorded in the audit log. */
 export function StoredValue({ applicationId, name }: { applicationId: string; name: string }) {

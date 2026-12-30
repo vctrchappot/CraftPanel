@@ -124,7 +124,7 @@ export class RemoteApplications implements ApplicationBackend {
     return {
       ...summary, definition,
       capabilities: {
-        ...base, network: false, tunnel: false, web: summary.endpoints.some((x) => x.url !== null), logs: has("logs"), metrics: has("metrics"), configure: has("deploy"), updates: base.updates && has("update"), reveal: false, autoStart: false,
+        ...base, network: false, tunnel: false, web: summary.endpoints.some((x) => x.url !== null), control: has("control"), logs: has("logs"), metrics: has("metrics"), configure: has("deploy"), updates: base.updates && has("update"), reveal: false, autoStart: false,
         backups: storage && has("backups"), backupCreate: has("backup-create"), backupRestore: has("backup-restore"), backupDelete: has("backup-delete"), rollback: has("rollback"),
       },
       services: definition.services.map((s) => w?.services.find((x) => x.name === s.name) ?? { name: s.name, state: "missing", health: null, exitCode: null, outOfMemory: false, startedAt: null, restarts: 0 }),

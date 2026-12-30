@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { Badge, Button, ConfirmDialog, Dialog, DialogContent, DialogFooter, DialogHeader, Field, Input, Panel, Section, Switch, Textarea } from "@craftpanel/ui";
-import type { ApplicationDetail, ApplicationRevisionInfo, ComposeImport } from "@craftpanel/shared";
+import type { ApplicationDetail, ApplicationRevisionInfo, ComposeImport, HostVersionInfo } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction, useApplicationsState } from "@/lib/queries";
@@ -13,6 +13,7 @@ import { formatDateTime, timeAgo } from "@/lib/format";
 import { ComposeReader } from "./create";
 import { DefinitionEditor, fromDraft, PasswordInput, toDraft } from "./editor";
 import { Advanced, StoredValue } from "./parts";
+import { Issues, useIssues } from "./place";
 
 const keys = (id: string) => [["application", id], ["applications"], ["application-revisions", id], ["application-network", id]];
 
@@ -20,8 +21,9 @@ export function SettingsTab({ application: a }: { application: ApplicationDetail
   return (
     <div className="max-w-3xl space-y-12">
       <General application={a} />
-      <Definition application={a} />
-      <OtherValues application={a} />
+      {a.capabilities.configure && <Definition application={a} />}
+      {a.capabilities.configure && <OtherValues application={a} />}
+      {a.capabilities.rollback && <Versions application={a} />}
       <History application={a} />
       <Danger application={a} />
     </div>
@@ -40,13 +42,13 @@ function General({ application: a }: { application: ApplicationDetail }) {
         <Field label="Note" htmlFor="a-note"><Textarea id="a-note" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={500} /></Field>
         <Button type="submit" size="sm" variant="secondary" loading={save.isPending} disabled={!name.trim() || (name === a.name && description === a.description)}>Save</Button>
       </form>
-      <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
+      {a.capabilities.autoStart && <div className="flex items-start justify-between gap-4 border-t border-border pt-4">
         <div>
           <p className="text-[13px] font-medium">Start with this computer</p>
           <p className="text-xs text-muted-foreground">Also starts it again after a crash. Changing this restarts a running application.</p>
         </div>
         <Switch checked={a.autoStart} disabled={start.isPending || a.status === "deploying"} onCheckedChange={(v) => start.mutate(v)} aria-label="Start with this computer" />
-      </div>
+      </div>}
     </Section>
   );
 }
@@ -62,7 +64,9 @@ function Definition({ application: a }: { application: ApplicationDetail }) {
   const text = JSON.stringify(a.definition);
   // Someone else's change, an update or a rollback: show the new state unless there are edits here.
   React.useEffect(() => { if (!touched) setDraft(toDraft(JSON.parse(text))); }, [text, revision, touched]);
-  const save = useAction((body: object) => api.put(`/api/applications/${a.id}`, body as Record<string, unknown>), { success: a.desiredRunning ? "Applying the changes…" : "Saved for the next start", invalidate: keys(a.id), onSuccess: () => { setTouched(false); setImporting(false); } });
+  const save = useAction((body: object) => api.put(`/api/applications/${a.id}`, body as Record<string, unknown>), { success: a.host ? `Sent to ${a.host.name}` : a.desiredRunning ? "Applying the changes…" : "Saved for the next start", invalidate: keys(a.id), onSuccess: () => { setTouched(false); setImporting(false); } });
+  const read = React.useMemo(() => (a.host && touched ? fromDraft(draft, a.secrets) : null), [a.host, a.secrets, touched, draft]);
+  const issues = useIssues(a.host, read && "definition" in read ? read.definition : null);
   const apply = () => {
     const r = fromDraft(draft, a.secrets);
     if ("error" in r) return setError(r.error);
@@ -71,13 +75,14 @@ function Definition({ application: a }: { application: ApplicationDetail }) {
   };
   return (
     <Section title="Configuration" actions={a.source === "compose" && <Button size="sm" variant="secondary" onClick={() => setImporting(true)}>Replace from Compose…</Button>}>
-      <DefinitionEditor draft={draft} onChange={(d) => { setDraft(d); setTouched(true); }} applicationId={a.id} limits={state.data?.engine.limits} hostFolders={state.data?.engine.hostFolders} />
+      <DefinitionEditor draft={draft} onChange={(d) => { setDraft(d); setTouched(true); }} applicationId={a.id} platform={a.host?.name} limits={state.data?.engine.limits} hostFolders={state.data?.engine.hostFolders} />
       <div className="space-y-3 border-t border-border pt-5">
         {error && <p role="alert" className="text-[13px] text-destructive">{error}</p>}
+        {a.host && <Issues host={a.host.name} issues={issues} />}
         <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={apply} loading={save.isPending} disabled={!touched || a.status === "deploying"}>{a.desiredRunning ? "Apply and restart" : "Save"}</Button>
+          <Button onClick={apply} loading={save.isPending} disabled={!touched || a.status === "deploying" || issues.length > 0}>{a.host ? "Apply" : a.desiredRunning ? "Apply and restart" : "Save"}</Button>
           {touched && <Button variant="ghost" onClick={() => { setTouched(false); setError(null); setDraft(toDraft(a.definition)); }}>Discard</Button>}
-          <p className="text-xs text-muted-foreground">If the application doesn&apos;t start with the changes, they are undone.</p>
+          <p className="text-xs text-muted-foreground">{a.host ? (a.pending?.approval ? "Replaces the change that waits for approval." : `An administrator of ${a.host.name} may have to approve the change. Then the application restarts.`) : "If the application doesn't start with the changes, they are undone."}</p>
         </div>
       </div>
       {importing && <ReplaceFromCompose application={a} saving={save.isPending} onApply={(body) => save.mutate(body)} onClose={() => setImporting(false)} />}
@@ -117,13 +122,13 @@ function OtherValues({ application: a }: { application: ApplicationDetail }) {
   const save = useAction(() => api.put(`/api/applications/${a.id}`, { secrets: { [editing!]: value } }), { success: "Value replaced", invalidate: keys(a.id), onSuccess: () => { setEditing(null); setValue(""); } });
   if (!others.length) return null;
   return (
-    <Section title="Stored values" description="Encrypted, and used inside other settings or as files.">
+    <Section title="Stored values" description={a.host ? `Kept by ${a.host.name}, and used inside other settings.` : "Encrypted, and used inside other settings or as files."}>
       <Panel>
         <ul className="divide-y divide-border text-[13px]">
           {others.map((n) => (
             <li key={n} className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
               <span className="font-mono">{n}</span>
-              <span className="flex min-w-0 flex-wrap items-center gap-2"><StoredValue applicationId={a.id} name={n} /><Button size="xs" variant="ghost" onClick={() => { setEditing(n); setValue(""); }}>Replace…</Button></span>
+              <span className="flex min-w-0 flex-wrap items-center gap-2">{a.capabilities.reveal && <StoredValue applicationId={a.id} name={n} />}<Button size="xs" variant="ghost" onClick={() => { setEditing(n); setValue(""); }}>Replace…</Button></span>
             </li>
           ))}
         </ul>
@@ -142,6 +147,32 @@ function OtherValues({ application: a }: { application: ApplicationDetail }) {
           </DialogContent>
         </Dialog>
       )}
+    </Section>
+  );
+}
+
+/** Images that a platform still has; the data stays as it is. */
+function Versions({ application: a }: { application: ApplicationDetail }) {
+  const q = useQuery({ queryKey: ["application-versions", a.id, a.revision?.number, a.status], queryFn: () => api.get<HostVersionInfo[]>(`/api/applications/${a.id}/versions`) });
+  const [to, setTo] = React.useState<HostVersionInfo | null>(null);
+  const back = useAction((version: string) => api.post(`/api/applications/${a.id}/rollback`, { version }), { success: "Going back…", invalidate: keys(a.id) });
+  if (!q.data?.length) return null;
+  return (
+    <Section title="Earlier versions" description={`${a.host?.name} keeps them for a while after an update.`}>
+      <Panel>
+        <ul className="divide-y divide-border text-[13px]">
+          {q.data.map((v) => (
+            <li key={v.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                {Object.values(v.images).map((i) => <p key={i} className="break-all font-mono text-xs">{i}</p>)}
+                <p className="mt-0.5 text-xs text-muted-foreground">Kept until {formatDateTime(v.until)}</p>
+              </div>
+              <Button size="xs" variant="secondary" disabled={!!a.pending || a.status === "deploying"} onClick={() => setTo(v)}>Go back…</Button>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      <ConfirmDialog open={!!to} onOpenChange={(o) => !o && setTo(null)} title="Go back to this version?" description="The application restarts with the earlier images and today's data. For older data, restore the backup from before the update." confirmLabel="Go back" onConfirm={() => back.mutateAsync(to!.id)} />
     </Section>
   );
 }
@@ -170,26 +201,32 @@ function Danger({ application: a }: { application: ApplicationDetail }) {
   const router = useRouter();
   const can = useCan("application.delete");
   const [open, setOpen] = React.useState(false);
-  const backs = a.capabilities.storage && !!a.revision;
+  const backs = !a.host && a.capabilities.storage && !!a.revision;
+  const [forget, setForget] = React.useState(false);
   const [backup, setBackup] = React.useState(true);
-  const remove = useAction(() => api.del(`/api/applications/${a.id}${backs && backup ? "" : "?backup=0"}`), { success: `${a.name} deleted`, invalidate: [["applications"], ["application-backups"]], onSuccess: () => router.push("/applications/") });
+  const remove = useAction(() => api.del(`/api/applications/${a.id}${forget ? "?forget=1" : backs && backup ? "" : "?backup=0"}`), { success: forget ? `${a.name} removed from CraftPanel` : `${a.name} deleted`, invalidate: [["applications"], ["application-backups"]], onSuccess: () => router.push("/applications/") });
   if (!can) return null;
   return (
     <Section title="Delete">
       <Panel className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-[13px] text-muted-foreground">Removes the application and its stored data from this computer.</p>
+        <p className="text-[13px] text-muted-foreground">Removes the application and its stored data from {a.host?.name ?? "this computer"}.</p>
         <Button variant="destructive-ghost" onClick={() => setOpen(true)}><Trash2 /> Delete application</Button>
       </Panel>
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={`Delete ${a.name}?`}
-        description={backs && backup ? "A last backup is created first; from it you can bring the application back. Existing backups are kept." : "The stored data is gone for good. Existing backups are kept."}
+        title={forget ? `Remove ${a.name} from CraftPanel?` : `Delete ${a.name}?`}
+        description={a.host ? (forget ? `It stays on ${a.host.name} with its data, and CraftPanel no longer shows or manages it.` : `${a.host.name} deletes the application with its data and its backups. This can't be undone.`) : backs && backup ? "A last backup is created first; from it you can bring the application back. Existing backups are kept." : "The stored data is gone for good. Existing backups are kept."}
         destructive
-        confirmLabel="Delete"
+        confirmLabel={forget ? "Remove" : "Delete"}
         confirmText={a.name}
         onConfirm={() => remove.mutateAsync()}
       >
+        {a.host && (
+          <label className="flex items-center gap-2 text-[13px]">
+            <Switch checked={forget} onCheckedChange={setForget} aria-label="Only remove it from CraftPanel" /> Only remove it from CraftPanel
+          </label>
+        )}
         {backs && (
           <label className="flex items-center gap-2 text-[13px]">
             <Switch checked={backup} onCheckedChange={setBackup} aria-label="Create a last backup" /> Create a last backup
