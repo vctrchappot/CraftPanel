@@ -8,7 +8,8 @@ Shipped in 1.6.0. The assistant's activity, thoughts and formatted answers, and 
 - 🧪 `apps/api/test/assistant.test.ts` (30 tests): changes add up to the stored conversation, thoughts from Claude's summaries, `reasoning_content`, `reasoning` and `<think>`, thoughts switched off, the applications tools with a stand-in for Docker (permissions, approvals, no stored value in any answer). `apps/web/test/markdown.test.ts`: tables, nested lists, half-written answers.
 - ✅ `E2E_MOBILE=1 pnpm test:e2e` in Chromium and WebKit at 320, 390 and 844 px, against a scripted model that streams: table, code block, live application card, unfolded steps, a thought read while it comes, the view staying at the end, approval and decline. Screenshots looked at by hand, also at 1440 px.
 - ✅ `scripts/real-tests/assistant.mjs` on a real Paper 1.21.4 server.
-- 🟡 Not run against a real provider (no key on the test machine), nor with applications on a real Docker Engine.
+- ✅ A real model for the first time (2026-12-30, after 1.6.1): OpenRouter with `nvidia/nemotron-3.5-lightning:free`, in Chromium against a real Paper 1.21.4 server and an application on the platform mock. Model list, connection test, streamed thoughts, tool calls, approvals and declines work; a whitelist entry, `view-distance`, a backup and an application's restart were really carried out; no stored password in the conversation. What it got wrong because of CraftPanel is fixed: raw milliseconds and bytes, "everything" taken for the open server, asking again after a decline, tool names in answers (now replaced by the page's name).
+- 🟡 Free models answer in 4 to 60 seconds, depending on their load. Claude, OpenAI, Gemini and local models are still not tested, nor are applications on a real Docker Engine.
 
 ## The dashboard on phones (2026-12-30)
 

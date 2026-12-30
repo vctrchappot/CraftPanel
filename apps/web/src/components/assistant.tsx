@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, Button, cn, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Textarea } from "@craftpanel/ui";
-import { applyAssistantEvent, type AssistantConversationView, type AssistantItem, type AssistantStatus } from "@craftpanel/shared";
+import { applyAssistantEvent, withoutToolNames, type AssistantConversationView, type AssistantItem, type AssistantStatus } from "@craftpanel/shared";
 import { api, errorMessage } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 import { useApplicationsOn, useServers } from "@/lib/queries";
@@ -550,7 +550,7 @@ function UserBubble({ text, pending }: { text: string; pending?: boolean }) {
 function Item({ item, onDecide, onRetry }: { item: AssistantItem; onDecide: (item: ToolItem, approve: boolean) => void; onRetry?: () => void }) {
   if (item.kind === "user") return <UserBubble text={item.text} />;
   if (item.kind === "thought") return null;
-  if (item.kind === "assistant") return <Answer text={item.text} writing={!!item.streaming} />;
+  if (item.kind === "assistant") return <Answer text={withoutToolNames(item.text)} writing={!!item.streaming} />;
   if (item.kind === "tool" && item.embed && item.state === "done") return <AssistantEmbed embed={item.embed} />;
   if (item.kind === "error")
     return (
@@ -644,7 +644,7 @@ function Activity({ items, live }: { items: (ToolItem | ThoughtItem)[]; live: bo
       {!open && failed.map((t) => <p key={t.id} className="break-words pl-5.5 text-xs text-destructive">{failed.length > 1 ? `${t.title}: ` : ""}{t.result}</p>)}
       <Collapse open={open}>
         <ol className="mb-1 ml-1.5 mt-0.5 space-y-0.5 border-l border-border pl-3.5">
-          {items.map((t, i) => (t.kind === "thought" ? <Thought key={i} item={t} latest={live && i === items.length - 1} /> : <Step key={t.id} item={t} />))}
+          {items.map((t, i) => (t.kind === "thought" ? <Thought key={i} item={{ ...t, text: withoutToolNames(t.text) }} latest={live && i === items.length - 1} /> : <Step key={t.id} item={t} />))}
         </ol>
       </Collapse>
     </div>
@@ -677,7 +677,9 @@ function Thought({ item, latest }: { item: ThoughtItem; latest: boolean }) {
         <ChevronDown className={cn("size-3 shrink-0 transition-transform duration-200", item.ms === undefined && "ml-auto", open && "rotate-180")} />
       </button>
       <Collapse open={open}>
-        <Markdown text={item.text} writing={item.streaming} className="pb-1.5 pl-5.5 text-[12px] leading-relaxed" />
+        <Excerpt live={!!item.streaming} className="pb-1.5 pl-5.5">
+          <Markdown text={item.text} writing={item.streaming} className="text-[12px] leading-relaxed" />
+        </Excerpt>
       </Collapse>
     </li>
   );
@@ -698,6 +700,49 @@ function Step({ item }: { item: ToolItem }) {
         <Details item={item} />
       </Collapse>
     </li>
+  );
+}
+
+/** Four lines of thought, of which the last ones fade; less than two lines more are simply shown. */
+const EXCERPT = 80;
+const EXCERPT_SLACK = 36;
+
+/**
+ * Keeps long text short. Being written, it is a small window on the newest lines, older ones fade away at the top.
+ * Afterwards its beginning fades out at the bottom, with a button for the rest (which scrolls when it is very long).
+ */
+function Excerpt({ live, className, children }: { live: boolean; className?: string; children: React.ReactNode }) {
+  const [height, setHeight] = React.useState(0);
+  const [all, setAll] = React.useState(false);
+  const box = React.useRef<HTMLDivElement>(null);
+  const content = React.useRef<HTMLDivElement>(null);
+  const long = height > EXCERPT + (live ? 0 : EXCERPT_SLACK);
+  const short = long && !all;
+  React.useEffect(() => {
+    if (!content.current) return;
+    const watch = new ResizeObserver(([e]) => setHeight(e.contentRect.height));
+    watch.observe(content.current);
+    return () => watch.disconnect();
+  }, []);
+  React.useLayoutEffect(() => {
+    if (box.current && !all) box.current.scrollTop = live ? box.current.scrollHeight : 0;
+  }, [live, all, height, short]);
+  return (
+    <div className={className}>
+      <div
+        ref={box}
+        tabIndex={long && all ? 0 : undefined}
+        className={cn("scrollbar-thin", short ? "overflow-hidden" : long && "max-h-72 overflow-y-auto")}
+        style={short ? { maxHeight: EXCERPT, maskImage: `linear-gradient(to ${live ? "top" : "bottom"}, #000 45%, transparent)` } : undefined}
+      >
+        <div ref={content}>{children}</div>
+      </div>
+      {long && !live && (
+        <button type="button" onClick={() => setAll(!all)} className="mt-0.5 text-[11px] font-medium underline-offset-2 hover:text-foreground hover:underline pointer-coarse:min-h-9">
+          {all ? "Show less" : "Show all"}
+        </button>
+      )}
+    </div>
   );
 }
 

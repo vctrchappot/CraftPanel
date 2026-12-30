@@ -27,7 +27,7 @@ type Step = { think?: string; say?: string; call?: [string, object]; wait?: numb
 export async function scriptedModel(port = 0) {
   const steps = (question: string, answered: number, app: string): Step => {
     if (/restart/i.test(question)) return answered ? { say: "Done, it restarts now." } : { think: "The user wants a restart. That needs approval.", call: ["server_power", { action: "restart" }] };
-    if (/slow/i.test(question)) return { think: "I start with the status of everything.\n\nThen I compare the numbers with what is healthy for this machine and look for warnings.", say: "It is fine.", wait: 2500 };
+    if (/slow/i.test(question)) return { think: "I start with the status of everything.\n\n" + "A model that thinks aloud easily fills the whole panel with it. ".repeat(12) + "\n\nThen I compare the numbers with what is healthy for this machine and look for warnings.", say: "It is fine.", wait: 2500 };
     if (/broken/i.test(question)) return answered ? { say: "There is no such server." } : { call: ["server_status", { server: "Nobody" }] };
     if (!answered) return { think: "I look at the servers first.", call: ["list_servers", {}] };
     if (answered === 1) return { think: "Now what else runs here.", call: ["list_applications", {}] };

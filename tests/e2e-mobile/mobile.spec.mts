@@ -256,6 +256,15 @@ test("nothing is cut off, too small or zooms on a phone", async ({ page, browser
     await expect(panel.getByText("compare the numbers")).toBeInViewport({ timeout: 10_000 });
     await expect(panel.getByText("It is fine.")).toBeInViewport({ timeout: 10_000 });
     await expect(panel.getByText("compare the numbers")).not.toBeInViewport();
+    // Afterwards only its first lines are shown, until one asks for all of it.
+    await panel.getByRole("button", { name: /^Thought/ }).last().click();
+    await panel.getByRole("button", { name: /^I start with/ }).click();
+    await expect(panel.getByText("I start with the status").last()).toBeInViewport();
+    await expect(panel.getByText("compare the numbers")).not.toBeInViewport();
+    await check("assistant long thought");
+    await panel.getByRole("button", { name: "Show all" }).click();
+    await check("assistant whole thought");
+    await panel.getByRole("button", { name: "Show less" }).click();
     await ask("Please restart it");
     await expect(panel.getByRole("button", { name: "Approve" })).toBeInViewport({ timeout: 10_000 });
     await check("assistant approval");
