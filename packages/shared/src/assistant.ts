@@ -241,3 +241,23 @@ export interface AssistantStatus {
   approval: AssistantApprovalMode;
   reason: string | null;
 }
+
+/** The dashboard page where people do themselves what a tool does. */
+export const ASSISTANT_TOOL_PAGES: Record<string, string> = {
+  list_servers: "Servers", server_status: "Overview", show_card: "Overview", server_power: "Overview",
+  read_console: "Console", run_command: "Console",
+  list_players: "Players", player_action: "Players",
+  list_plugins: "Plugins", search_plugins: "Plugins", install_plugin: "Plugins",
+  list_backups: "Backups", create_backup: "Backups",
+  list_schedules: "Automation", create_schedule: "Automation",
+  read_properties: "Settings", update_properties: "Settings",
+  list_files: "Files", read_file: "Files", write_file: "Files",
+  list_applications: "Applications", application_status: "Applications", show_application: "Applications", read_application_logs: "Applications",
+  application_power: "Applications", list_application_templates: "Applications", create_application: "Applications", update_application_settings: "Applications",
+  check_application_updates: "Applications", update_application: "Applications", list_application_backups: "Applications", create_application_backup: "Applications",
+};
+
+const TOOL_NAME = new RegExp(`(\`?)/?\\b(${Object.keys(ASSISTANT_TOOL_PAGES).join("|")})\\b(?:\\(\\))?\\1`, "g");
+
+/** Smaller models recommend the assistant's internal tools as if they were commands; people get the page's name instead. */
+export const withoutToolNames = (text: string) => text.replace(TOOL_NAME, (_, _tick, name: string) => `“${ASSISTANT_TOOL_PAGES[name]}”`);

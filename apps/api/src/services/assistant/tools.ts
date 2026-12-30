@@ -83,7 +83,9 @@ const TOOLS: ToolDef[] = [
         risk: "read",
         run: async () => {
           const s = env.ctx.servers.summary(row);
-          return { ...s, metrics: env.ctx.servers.agent.latestMetrics(row.id), busy: env.ctx.servers.busy(row.id) };
+          // What it may use, next to what it uses now (metrics)
+          const { memoryMb, ...rest } = s;
+          return { ...rest, memoryAssignedMb: memoryMb, metrics: env.ctx.servers.agent.latestMetrics(row.id), busy: env.ctx.servers.busy(row.id) };
         },
       };
     },

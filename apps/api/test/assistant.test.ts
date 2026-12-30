@@ -6,12 +6,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { auditLog, servers } from "@craftpanel/database";
 import { dataLayout } from "@craftpanel/server-runtime";
-import { applyAssistantEvent, withAssistantDefaults, type AssistantConversationView, type AssistantEvent } from "@craftpanel/shared";
+import { applyAssistantEvent, ASSISTANT_TOOL_GROUPS, ASSISTANT_TOOL_PAGES, withoutToolNames, withAssistantDefaults, type AssistantConversationView, type AssistantEvent } from "@craftpanel/shared";
 import { createContext } from "../src/bootstrap";
 import { buildApp } from "../src/app";
 import type { AppContext } from "../src/context";
 import type { AppConfig } from "../src/config";
 import { splitThought, summarisesThoughts } from "../src/services/assistant/llm";
+import { toolsFor } from "../src/services/assistant/tools";
+import { withUnits } from "../src/services/assistant/service";
 import { FakeEngine } from "./fake-engine";
 
 // The AI assistant against a scripted model: no network, every provider request is captured.
@@ -159,6 +161,18 @@ afterAll(async () => {
 beforeEach(() => {
   requests.length = 0;
   script = [];
+});
+
+it("never shows the names of its tools", () => {
+  expect(toolsFor([...ASSISTANT_TOOL_GROUPS]).map((t) => t.name).filter((n) => !ASSISTANT_TOOL_PAGES[n])).toEqual([]);
+  expect(withoutToolNames("Mit `list_backups` oder `/list_plugins` prüfen, dann update_application_settings() und `view-distance`.")).toBe("Mit “Backups” oder “Plugins” prüfen, dann “Applications” und `view-distance`.");
+});
+
+it("gives the model values with units, never raw milliseconds, bytes or timestamps", () => {
+  expect(withUnits({ name: "x", mspt: 1.2, memoryMb: 512, metrics: { ts: 1767100000000, uptimeMs: 16339, memoryBytes: 1.4 * 1024 ** 3 }, backups: [{ sizeBytes: 2048, startedAt: null }] })).toEqual({
+    name: "x", mspt: 1.2, memoryMb: 512, metrics: { measuredAt: "2025-12-30T13:06:40.000Z", uptime: "16 seconds", memory: "1.4 GB" }, backups: [{ size: "2 KB", startedAt: null }],
+  });
+  expect([withUnits({ uptimeMs: 125_000 }), withUnits({ uptimeMs: 5 * 3_600_000 }), withUnits({ uptimeMs: 50 * 3_600_000 })]).toEqual([{ uptime: "2 min 5 s" }, { uptime: "5 h 0 min" }, { uptime: "2 days 2 h" }]);
 });
 
 describe("assistant settings", () => {
