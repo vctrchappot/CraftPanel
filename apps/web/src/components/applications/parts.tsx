@@ -24,9 +24,9 @@ export function ApplicationIcon({ blueprint: id, size = 40, className }: { bluep
   );
 }
 
-/** "MariaDB" for a template, otherwise the image; further services are counted. */
-export function applicationKind(a: Pick<ApplicationSummary, "blueprint" | "images">): string {
-  const first = blueprint(a.blueprint)?.name ?? a.images[0] ?? "";
+/** The first image; further ones are counted. */
+export function applicationKind(a: Pick<ApplicationSummary, "images">): string {
+  const first = a.images[0] ?? "";
   return a.images.length > 1 ? `${first} + ${a.images.length - 1} more` : first;
 }
 
