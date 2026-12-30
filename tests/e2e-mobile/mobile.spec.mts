@@ -84,8 +84,7 @@ async function fill(page: Page) {
 
 test("nothing is cut off, too small or zooms on a phone", async ({ page, browser, browserName, baseURL }) => {
   const { id, token, call } = await fill(page);
-  await page.goto("/login/");
-  await page.evaluate((t) => localStorage.setItem("cp-session", t), token);
+  await page.addInitScript((t) => localStorage.setItem("cp-session", t), token);
 
   // The same steps a person takes for the parts that have no simple API call.
   await call("POST", `/api/servers/${id}/backups`, {});
