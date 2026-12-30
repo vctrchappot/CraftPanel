@@ -38,6 +38,7 @@ export const PERMISSIONS = {
   "application.restore": "admin",
   "application.delete": "admin",
   "registry.manage": "owner",
+  "application.hosts": "owner", // connections to platforms and their credentials
   "users.manage": "owner",
   "app.configure": "owner",
 } as const satisfies Record<string, Role>;

@@ -27,6 +27,8 @@ export interface Blueprint {
   website: string;
   fields: BlueprintField[];
   definition: Omit<ApplicationDefinitionInput, "services"> & { services: (Omit<ApplicationDefinitionInput["services"][number], "ports"> & { ports?: { container: number; protocol?: "tcp" | "udp"; field: string; exposure: "local" | "network"; label?: string; web?: boolean }[] })[] };
+  /** Differences of the first service on connected platforms, which often have no shell checks and fewer settings than Docker. */
+  portable?: Partial<Pick<ApplicationDefinitionInput["services"][number], "healthcheck" | "shmMb">>;
   /** How other programs connect. `{port}` and `{VARIABLE}` are filled in from the running definition. */
   connection?: { label: string; value?: string; secret?: string }[];
 }
@@ -64,6 +66,7 @@ export const BLUEPRINTS: Blueprint[] = [
       ports: [{ container: 5432, field: "port", exposure: "local", label: "PostgreSQL" }], volumes: [{ name: "data", path: "/var/lib/postgresql/data" }],
       healthcheck: { test: ["CMD-SHELL", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""], interval: 10, timeout: 5, retries: 6, startPeriod: 60 }, memoryMb: 1024, shmMb: 128, stopSignal: "SIGINT", stopGraceSeconds: 60,
     }] },
+    portable: { healthcheck: { test: ["CMD", "pg_isready"], interval: 10, timeout: 5, retries: 6, startPeriod: 60 }, shmMb: null },
     connection: [{ label: "Address", value: "127.0.0.1:{port}" }, { label: "Database", value: "{POSTGRES_DB}" }, { label: "User", value: "{POSTGRES_USER}" }, { label: "Password", secret: "DB_PASSWORD" }],
   },
   {
@@ -99,14 +102,14 @@ export const BLUEPRINTS: Blueprint[] = [
 
 export const blueprint = (id: string | null) => BLUEPRINTS.find((b) => b.id === id) ?? null;
 
-/** Turns the answers into a definition and the values to store. */
-export function fromBlueprint(b: Blueprint, answers: Record<string, string>): { definition: ApplicationDefinitionInput; secrets: Record<string, string> } {
+/** Turns the answers into a definition and the values to store. `portable`: for a connected platform instead of this computer. */
+export function fromBlueprint(b: Blueprint, answers: Record<string, string>, portable = false): { definition: ApplicationDefinitionInput; secrets: Record<string, string> } {
   const answer = (key: string) => answers[key] ?? b.fields.find((f) => f.key === key)?.default ?? "";
   // The answers are data: a dollar sign in one must not become a reference.
   const fill = (s: string) => s.replace(/(?<!\$)\{([a-z]+)\}/g, (all, key: string) => (b.fields.some((f) => f.key === key) ? answer(key).replace(/\$/g, () => "$$") : all));
   return {
-    definition: { services: b.definition.services.map(({ ports, ...s }) => ({
-      ...s, env: Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, fill(v)])),
+    definition: { services: b.definition.services.map(({ ports, ...s }, i) => ({
+      ...s, ...(portable && i === 0 ? b.portable : {}), env: Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, fill(v)])),
       ports: (ports ?? []).map(({ field, ...p }) => ({ ...p, host: Number(answer(field)) })),
     })) },
     secrets: Object.fromEntries(b.fields.filter((f) => f.type === "secret").map((f) => [f.key, answer(f.key)])),
@@ -114,10 +117,11 @@ export function fromBlueprint(b: Blueprint, answers: Record<string, string>): { 
 }
 
 /** The connection card of an application made from a blueprint, with the ports and names it has now. */
-export function connectionOf(id: string | null, d: ApplicationDefinition): ApplicationConnection[] {
+/** `at`: where a platform makes the main port reachable; without it, this computer. */
+export function connectionOf(id: string | null, d: ApplicationDefinition, at?: { host: string; port: number }): ApplicationConnection[] {
   const connection = blueprint(id)?.connection;
   const main = d.services[0]!;
-  const port = main.ports.find((p) => p.host !== null)?.host;
+  const port = at?.port ?? main.ports.find((p) => p.host !== null)?.host;
   if (!connection || !port) return [];
-  return connection.map((c) => ({ label: c.label, value: c.value?.replace(/\{(\w+)\}/g, (_, key: string) => (key === "port" ? String(port) : (main.env[key] ?? "").replace(/\$\$/g, () => "$"))) ?? null, secret: c.secret ?? null }));
+  return connection.map((c) => ({ label: c.label, value: (at ? c.value?.replace("127.0.0.1", () => at.host) : c.value)?.replace(/\{(\w+)\}/g, (_, key: string) => (key === "port" ? String(port) : (main.env[key] ?? "").replace(/\$\$/g, () => "$"))) ?? null, secret: c.secret ?? null }));
 }

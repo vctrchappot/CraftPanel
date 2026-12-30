@@ -176,7 +176,8 @@ export function pinnedImage(image: string, digest: string): string {
 
 // ---- state ------------------------------------------------------------------------
 
-export type ApplicationStatus = "unknown" | "stopped" | "deploying" | "starting" | "running" | "unhealthy" | "stopping" | "failed";
+/** "waiting": somebody on the platform's side has to agree first. */
+export type ApplicationStatus = "unknown" | "waiting" | "stopped" | "deploying" | "starting" | "running" | "unhealthy" | "stopping" | "failed";
 
 export interface ServiceState {
   name: string;
@@ -220,6 +221,20 @@ export interface ApplicationCapabilities {
   updates: boolean;
   limits: boolean;
   connect: boolean;
+  logs: boolean;
+  metrics: boolean;
+  /** Its settings can be changed after it was created. */
+  configure: boolean;
+  backups: boolean;
+  /** Stored values can be looked up again. */
+  reveal: boolean;
+  /** Earlier versions of the images can be brought back on request. */
+  rollback: boolean;
+  /** Whether it starts with the computer can be chosen. */
+  autoStart: boolean;
+  backupCreate: boolean;
+  backupRestore: boolean;
+  backupDelete: boolean;
 }
 
 export function applicationCapabilities(d: ApplicationDefinition, o: { limits: boolean; connect: boolean }): ApplicationCapabilities {
@@ -233,8 +248,78 @@ export function applicationCapabilities(d: ApplicationDefinition, o: { limits: b
     updates: d.services.some((s) => parseImage(s.image).tag !== null && parseImage(s.image).digest === null),
     limits: o.limits,
     connect: o.connect,
+    logs: true,
+    metrics: true,
+    configure: true,
+    backups: volumesOf(d).length > 0,
+    reveal: true,
+    rollback: false,
+    autoStart: true,
+    backupCreate: true,
+    backupRestore: true,
+    backupDelete: true,
   };
 }
+
+// ---- places -----------------------------------------------------------------------------
+
+/** `host` of applications on this computer. */
+export const LOCAL_HOST = "local";
+
+/** One address under which a platform makes a port of an application reachable. */
+export interface ApplicationEndpoint {
+  name: string;
+  protocol: AppPortProtocol;
+  host: string | null;
+  port: number;
+  url: string | null;
+  open: boolean;
+  message: string | null;
+  scope: "private" | "network" | "public";
+}
+
+export interface HostQuota { used: number | null; limit: number | null }
+
+/** A connected platform. Never holds its credential. */
+export interface ApplicationHostInfo {
+  id: string;
+  kind: string;
+  /** The kind in words. */
+  provider: string;
+  name: string;
+  url: string;
+  paused: boolean;
+  connected: boolean;
+  problem: string | null;
+  hint: string | null;
+  lastSeenAt: number | null;
+  version: string | null;
+  apiVersion: string | null;
+  features: string[];
+  quota: { workloads: HostQuota | null; memoryBytes: HostQuota | null; cpuPercent: HostQuota | null } | null;
+  credentialExpiresAt: number | null;
+  customCa: boolean;
+  /** Applications of CraftPanel that run there. */
+  applications: number;
+}
+
+/** As much of a platform as everybody sees who sees applications. */
+export type ApplicationHostRef = Pick<ApplicationHostInfo, "id" | "provider" | "name" | "paused" | "connected" | "problem" | "hint" | "features">;
+
+/** A version of the images that a platform remembers. */
+export interface HostVersionInfo { id: string; until: number; images: Record<string, string> }
+/** Why a definition can't run on a platform. */
+export interface HostIssue { message: string; hint?: string }
+
+export interface ApplicationHostNode { id: string; name: string; online: boolean; architecture: string | null; problem: string | null; memoryFreeBytes: number | null }
+
+const hostUrl = z.string().trim().min(1).max(500);
+const hostCredential = z.string().trim().min(1).max(8192).regex(/^[\x21-\x7e]+$/, "The credential must be one line without spaces");
+const hostCa = z.string().max(64 * 1024).regex(/^\s*-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----\s*$/, "Paste the certificate in PEM format").nullable();
+export const applicationHostSchema = z.strictObject({ kind: z.string().min(1).max(40), name: oneLine(48).trim().min(1), url: hostUrl, credential: hostCredential, ca: hostCa.default(null) });
+export const applicationHostUpdateSchema = z.strictObject({ name: oneLine(48).trim().min(1).optional(), url: hostUrl.optional(), credential: hostCredential.optional(), ca: hostCa.optional(), paused: z.boolean().optional() });
+export type ApplicationHostInput = z.output<typeof applicationHostSchema>;
+export type ApplicationHostUpdate = z.output<typeof applicationHostUpdateSchema>;
 
 // ---- API ------------------------------------------------------------------------------
 
@@ -248,6 +333,9 @@ export const applicationCreateSchema = z.strictObject({
   definition: applicationDefinitionSchema,
   secrets: secretValues.default({}),
   autoStart: z.boolean().default(true),
+  /** Where it runs: this computer, or a connected platform and one of its nodes (null: the platform chooses). */
+  host: z.string().max(64).default(LOCAL_HOST),
+  node: z.string().max(200).nullable().default(null),
 });
 /** `secrets` holds only new values; those left out stay as they are. */
 export const applicationUpdateSchema = z.strictObject({
@@ -258,7 +346,8 @@ export const applicationUpdateSchema = z.strictObject({
   secrets: secretValues.optional(),
 });
 export const composeImportSchema = z.strictObject({ text: z.string().min(1).max(128 * 1024) });
-export const imageLookupSchema = z.strictObject({ image: imageSchema });
+export const imageLookupSchema = z.strictObject({ image: imageSchema, host: z.string().max(64).default(LOCAL_HOST) });
+export const hostCheckSchema = z.strictObject({ definition: applicationDefinitionSchema });
 export const registrySchema = z.strictObject({
   host: z.string().trim().toLowerCase().regex(/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/, "Enter the registry's host, for example ghcr.io").max(255),
   username: oneLine(255).min(1),
@@ -289,6 +378,10 @@ export interface ApplicationSummary {
   ports: (ApplicationPort & { service: string })[];
   updateAvailable: boolean;
   createdAt: number;
+  /** The platform it runs on; null on this computer. */
+  host: { id: string; name: string; node: string | null } | null;
+  /** Where its ports answer, as the platform says; empty on this computer, where `ports` tells it. */
+  endpoints: ApplicationEndpoint[];
 }
 
 /** One line of the connection card; a `secret` is shown on request. */
@@ -307,6 +400,10 @@ export interface ApplicationDetail extends ApplicationSummary {
   updatesCheckedAt: number | null;
   /** How another program, such as a plugin, connects; from the blueprint. */
   connection: ApplicationConnection[];
+  /** A change that the platform hasn't applied yet. */
+  pending: { kind: "create" | "configure" | "update"; approval: boolean; since: number } | null;
+  /** Somebody changed it at the platform itself, so its settings there may differ from these. */
+  drifted: boolean;
 }
 
 export interface ApplicationRevisionInfo {
@@ -326,7 +423,9 @@ export interface ApplicationBackupInfo {
   applicationName?: string;
   filename: string;
   size: number;
-  kind: "manual" | "scheduled" | "pre-update" | "pre-restore" | "pre-delete" | "craftpanel";
+  /** "platform": made and kept by the platform, for `reason`; it can't be downloaded. */
+  kind: "manual" | "scheduled" | "pre-update" | "pre-restore" | "pre-delete" | "craftpanel" | "platform";
+  reason?: string;
   status: "running" | "completed" | "failed";
   error: string | null;
   createdAt: number;
@@ -381,6 +480,8 @@ export interface ApplicationsState {
     problem: string | null;
     hint: string | null;
   };
+  /** Connected platforms; without any, everything runs on this computer and nothing asks where. */
+  hosts: ApplicationHostRef[];
 }
 
 export interface ComposeProblem { line: number | null; message: string; hint?: string }
