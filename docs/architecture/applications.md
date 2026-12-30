@@ -1,6 +1,6 @@
 # Applications
 
-**Status: released in 1.5.0 (2026-12-30); connected platforms (section 12) are built, not released.** This is the design as implemented; what was verified is in [STATUS.md](../STATUS.md), the user guide is [Applications](https://craftpanel.vctr.site/docs/guides/applications/).
+**Status: released in 1.5.0 (2026-12-30); connected platforms (section 12) in 1.6.0.** This is the design as implemented; what was verified is in [STATUS.md](../STATUS.md), the user guide is [Applications](https://craftpanel.vctr.site/docs/guides/applications/).
 
 ## 1. Boundaries
 

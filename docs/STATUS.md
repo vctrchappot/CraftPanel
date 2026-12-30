@@ -2,7 +2,7 @@
 
 ## What the assistant does, shown live (2026-12-30)
 
-Not released yet. The assistant's activity, thoughts and formatted answers, and applications as a ninth area it can work with.
+Shipped in 1.6.0. The assistant's activity, thoughts and formatted answers, and applications as a ninth area it can work with.
 
 - A conversation is sent as numbered changes (`run`, `item.add`, `item.delta`, `item.update`; `packages/shared/src/assistant.ts`); a gap in the numbers makes the panel load the conversation again. The instructions are fixed when a conversation starts, because newer Claude models refuse a changed history.
 - 🧪 `apps/api/test/assistant.test.ts` (30 tests): changes add up to the stored conversation, thoughts from Claude's summaries, `reasoning_content`, `reasoning` and `<think>`, thoughts switched off, the applications tools with a stand-in for Docker (permissions, approvals, no stored value in any answer). `apps/web/test/markdown.test.ts`: tables, nested lists, half-written answers.
@@ -17,7 +17,7 @@ Not released yet. The assistant's activity, thoughts and formatted answers, and 
 
 ## Applications on a connected platform (2026-12-30)
 
-An application runs on this computer or on a platform behind one provider interface, starting with Orbit; design in [architecture/applications.md](architecture/applications.md#12-connected-platforms). Not released yet.
+An application runs on this computer or on a platform behind one provider interface, starting with Orbit; design in [architecture/applications.md](architecture/applications.md#12-connected-platforms). Shipped in 1.6.0.
 
 - 🧪 `packages/workloads/test` and `apps/api/test/application-hosts.test.ts` against a mock that checks both sides with Orbit's OpenAPI contract: approval, lost answers, revision conflicts, revoked credentials, fewer permissions, updates with undo, private registries, restart of CraftPanel in between. All of it without Docker.
 - 🧪 Browser (`E2E_PLATFORMS=1`), 390 and 1440 px, light and dark: connect, unsupported template with its reason, approval, change taken back, backup, outage, remove only from CraftPanel.
