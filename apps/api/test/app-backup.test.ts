@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { servers } from "@craftpanel/database";
+import { applicationHosts, servers } from "@craftpanel/database";
 import { listZip, readZipEntry } from "@craftpanel/backup";
 import { dataLayout } from "@craftpanel/server-runtime";
 import { createContext } from "../src/bootstrap";
@@ -51,6 +51,7 @@ describe("CraftPanel backup and import", () => {
     const now = Date.now();
     await ctx.database.db.insert(servers).values({ id, name: "Alpha", software: "paper", mcVersion: "1.21.4", javaMajor: 21, javaPath: "C:\\old\\java.exe", memoryMb: 1024,
       directory: dir, port: 25599, bindAddress: "192.168.7.7", installState: "installed", eulaAccepted: true, jarFile: "server.jar", autoStart: true, lastStatus: "running", pid: 4242, createdAt: now, updatedAt: now });
+    await ctx.database.db.insert(applicationHosts).values({ id: "plat", kind: "orbit", name: "Elsewhere", url: "https://platform.example", credential: "sealed", createdAt: now });
   }, 60_000);
   afterAll(async () => {
     await app?.close();
@@ -92,6 +93,8 @@ describe("CraftPanel backup and import", () => {
     const result = await importApplicationBackup(dataLayout(fresh), archive);
     expect(result).toMatchObject({ servers: 1, withFiles: 1 });
     expect(result.notes.join("\n")).toContain("192.168.7.7");
+    // Two CraftPanels must not look after the same applications.
+    expect(result.notes.join("\n")).toMatch(/connection to a platform is paused.*enter its credential again/);
     const target = path.join(fresh, "servers", id);
     expect(await fsp.readFile(path.join(target, "world", "region", "r.0.0.mca"), "utf8")).toBe("region-data");
     expect(JSON.parse(await fsp.readFile(path.join(target, ".craftpanel"), "utf8")).id).toBe(id);
@@ -100,6 +103,7 @@ describe("CraftPanel backup and import", () => {
     try {
       expect(db.prepare("SELECT username FROM users").all()).toEqual([{ username: "owner" }, { username: "viewer" }]);
       expect(db.prepare("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 0 });
+      expect(db.prepare("SELECT paused FROM application_hosts").all()).toEqual([{ paused: 1 }]);
       expect(db.prepare("SELECT directory, java_path, pid, last_status, bind_address, auto_start FROM servers").get())
         .toEqual({ directory: target, java_path: null, pid: null, last_status: "stopped", bind_address: "", auto_start: 1 });
     } finally { db.close(); }

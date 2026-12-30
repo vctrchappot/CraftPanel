@@ -129,7 +129,7 @@ export class SetupRestoreService {
         this.activating = false;
         ctx.notifications.start();
         ctx.maps.start();
-        ctx.applications.box.reset();
+        ctx.applications.docker.box.reset();
         void ctx.applications.start().catch(() => undefined);
         ctx.applicationMonitor.start();
         await ctx.tunnels.start().catch((error) => result.notes.push(`Tunnels could not start: ${error.message}`));

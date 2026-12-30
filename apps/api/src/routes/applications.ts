@@ -1,46 +1,47 @@
 import fs from "node:fs";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { applicationCreateSchema, applicationTunnelSchema, applicationUpdateSchema, badRequest, composeImportSchema, imageLookupSchema, METRIC_RANGES, PORT_PROTOCOLS, registrySchema, type ApplicationDefinition, type MetricRange } from "@craftpanel/shared";
+import { applicationCreateSchema, applicationHostSchema, applicationHostUpdateSchema, applicationTunnelSchema, applicationUpdateSchema, badRequest, composeImportSchema, hostCheckSchema, imageLookupSchema, METRIC_RANGES, PORT_PROTOCOLS, registrySchema, type ApplicationDefinition, type MetricRange } from "@craftpanel/shared";
 import { importCompose } from "@craftpanel/containers";
 import { actorOf, noContent, requirePermission, type AppContext } from "../context";
-import { parseDefinition } from "../services/applications/service";
 import { parse } from "../validate";
 
 type IdParams = { Params: { id: string } };
 
 /** Hosted applications. Users limited to single servers get none of these permissions. */
 export async function applicationRoutes(app: FastifyInstance, ctx: AppContext) {
-  const { applications, applicationBackups: backups, applicationTunnels: tunnels } = ctx;
+  const { applications: directory, applicationBackups: backups, applicationTunnels: tunnels } = ctx;
+  // What only this computer has: ports, sign-ins for registries, tunnels.
+  const docker = directory.docker;
   /** Permission first, so the answer reveals nothing; then whether the section is on. */
   const allow = async (req: FastifyRequest, permission: Parameters<typeof requirePermission>[1]) => {
     requirePermission(req, permission);
-    await applications.requireEnabled();
+    await directory.requireEnabled();
   };
   const limited = { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } };
 
   app.get("/api/applications/state", async (req) => {
     requirePermission(req, "application.view");
-    return applications.state();
+    return directory.state();
   });
   app.put("/api/applications/state", async (req) => {
     requirePermission(req, "app.configure");
     const { enabled } = parse(z.strictObject({ enabled: z.boolean() }), req.body);
     if (!enabled) await tunnels.suspend();
-    const state = await applications.setEnabled(enabled, actorOf(req));
+    const state = await directory.setEnabled(enabled, actorOf(req));
     if (enabled) void tunnels.sync().catch(() => undefined);
     return state;
   });
 
   app.get("/api/applications", async (req) => {
     await allow(req, "application.view");
-    return applications.list();
+    return directory.list();
   });
   app.post("/api/applications", limited, async (req, reply) => {
     await allow(req, "application.create");
     const input = parse(applicationCreateSchema, req.body);
     requireExposure(req, input.definition, null);
-    return reply.code(202).send(await applications.create(input, actorOf(req)));
+    return reply.code(202).send(await directory.on(input.host).create(input, actorOf(req)));
   });
   app.post("/api/applications/import", limited, async (req) => {
     await allow(req, "application.create");
@@ -48,96 +49,151 @@ export async function applicationRoutes(app: FastifyInstance, ctx: AppContext) {
   });
   app.post("/api/applications/image", limited, async (req) => {
     await allow(req, "application.create");
-    return applications.inspectImage(parse(imageLookupSchema, req.body).image);
+    const { image, host } = parse(imageLookupSchema, req.body);
+    return directory.on(host).inspectImage(image);
   });
   app.get<{ Querystring: { port?: string; protocol?: string; application?: string } }>("/api/applications/port", async (req) => {
     await allow(req, "application.create");
     const q = parse(z.object({ port: z.coerce.number().int().min(1).max(65535), protocol: z.enum(PORT_PROTOCOLS).default("tcp"), application: z.string().max(20).optional() }), req.query);
-    return { port: await applications.ports.suggest(q, q.application) };
+    return { port: await docker.ports.suggest(q, q.application) };
   });
 
   // Sign-ins for private registries hold somebody's credentials: owners only.
   app.get("/api/applications/registries", async (req) => {
     await allow(req, "registry.manage");
-    return applications.registries();
+    return docker.registries();
   });
   app.post("/api/applications/registries", limited, async (req) => {
     await allow(req, "registry.manage");
-    await applications.addRegistry(parse(registrySchema, req.body), actorOf(req));
-    return applications.registries();
+    await docker.addRegistry(parse(registrySchema, req.body), actorOf(req));
+    return docker.registries();
   });
   app.delete<IdParams>("/api/applications/registries/:id", async (req, reply) => {
     await allow(req, "registry.manage");
-    await applications.removeRegistry(req.params.id, actorOf(req));
+    await docker.removeRegistry(req.params.id, actorOf(req));
     return noContent(reply);
   });
 
   app.get<IdParams>("/api/applications/:id", async (req) => {
     await allow(req, "application.view");
-    const detail = await applications.detail(req.params.id);
+    const detail = await (await directory.of(req.params.id)).detail(req.params.id);
     // Settings may hold more than their authors think about; only people who can change them see them.
     return canConfigure(req) ? detail : { ...detail, definition: { services: detail.definition.services.map((s) => ({ ...s, env: {}, command: null, entrypoint: null, healthcheck: null })) } };
   });
   app.put<IdParams>("/api/applications/:id", async (req) => {
     await allow(req, "application.configure");
     const input = parse(applicationUpdateSchema, req.body);
-    if (input.definition) requireExposure(req, input.definition, parseDefinition(await applications.row(req.params.id)));
-    return applications.update(req.params.id, input, actorOf(req));
+    const backend = await directory.of(req.params.id);
+    if (input.definition) requireExposure(req, input.definition, (await backend.detail(req.params.id)).definition);
+    return backend.update(req.params.id, input, actorOf(req));
   });
-  app.delete<IdParams & { Querystring: { backup?: string } }>("/api/applications/:id", async (req, reply) => {
+  app.delete<IdParams & { Querystring: { backup?: string; forget?: string } }>("/api/applications/:id", async (req, reply) => {
     await allow(req, "application.delete");
-    const row = await applications.row(req.params.id);
-    // Only a backup that worked allows the data to go.
-    if (req.query.backup !== "0" && row.revisionId) await backups.create(row.id, "pre-delete", actorOf(req));
-    await applications.remove(row.id, actorOf(req));
+    await (await directory.of(req.params.id)).remove(req.params.id, { backup: req.query.backup !== "0", forget: req.query.forget === "1" }, actorOf(req));
     return noContent(reply);
   });
-  for (const [action, run] of [["start", "startApplication"], ["stop", "stopApplication"], ["restart", "restartApplication"]] as const)
+  for (const action of ["start", "stop", "restart"] as const)
     app.post<IdParams>(`/api/applications/:id/${action}`, limited, async (req) => {
       await allow(req, "application.control");
-      await applications[run](req.params.id, actorOf(req));
-      return applications.summary(await applications.row(req.params.id));
+      const backend = await directory.of(req.params.id);
+      await backend.control(req.params.id, action, actorOf(req));
+      return backend.summary(req.params.id);
     });
   app.post<IdParams>("/api/applications/:id/secrets/reveal", limited, async (req) => {
     await allow(req, "application.configure");
-    return { value: await applications.reveal(req.params.id, parse(z.strictObject({ name: z.string().max(64) }), req.body).name, actorOf(req)) };
+    return { value: await docker.reveal(req.params.id, parse(z.strictObject({ name: z.string().max(64) }), req.body).name, actorOf(req)) };
   });
   app.get<IdParams & { Querystring: { range?: string } }>("/api/applications/:id/metrics", async (req) => {
     await allow(req, "application.view");
     const range = req.query.range ?? "1h";
     if (!(METRIC_RANGES as readonly string[]).includes(range)) throw badRequest(`Unknown range: ${range}`);
-    return ctx.applicationMonitor.history((await applications.row(req.params.id)).id, range as MetricRange);
+    return (await directory.of(req.params.id)).history(req.params.id, range as MetricRange);
   });
 
   app.get<IdParams>("/api/applications/:id/revisions", async (req) => {
     await allow(req, "application.view");
-    return applications.revisions(req.params.id);
+    return (await directory.of(req.params.id)).revisions(req.params.id);
   });
   app.post<IdParams>("/api/applications/:id/updates/check", limited, async (req) => {
     await allow(req, "application.configure");
-    await applications.row(req.params.id);
-    await applications.checkUpdates(req.params.id);
-    return applications.detail(req.params.id);
+    const backend = await directory.of(req.params.id);
+    await backend.checkUpdates(req.params.id);
+    return backend.detail(req.params.id);
   });
   app.post<IdParams>("/api/applications/:id/update", limited, async (req, reply) => {
     await allow(req, "application.configure");
-    const row = await applications.row(req.params.id);
-    if (!row.revisionId || !applications.running(row.id)) throw badRequest("Start the application before you update it", "Then CraftPanel can tell whether the new version works.");
-    void applications.deploy(row.id, "update", actorOf(req)).catch(() => undefined);
+    await (await directory.of(req.params.id)).startUpdate(req.params.id, actorOf(req));
     return reply.code(202).send({ ok: true });
+  });
+  /** What the platform may still refuse is found out before the answer; the rest is the job's. */
+  const under = (work: Promise<unknown>) => { work.catch(() => undefined); return Promise.race([work, new Promise((r) => setTimeout(r, 1500))]); };
+  app.get<IdParams>("/api/applications/:id/versions", async (req) => {
+    await allow(req, "application.view");
+    return (await directory.of(req.params.id)).versions(req.params.id);
+  });
+  app.post<IdParams>("/api/applications/:id/rollback", limited, async (req, reply) => {
+    await allow(req, "application.configure");
+    const { version } = parse(z.strictObject({ version: z.string().min(1).max(64) }), req.body);
+    await under((await directory.of(req.params.id)).rollback(req.params.id, version, actorOf(req)));
+    return reply.code(202).send({ ok: true });
+  });
+  app.delete<IdParams>("/api/applications/:id/pending", limited, async (req, reply) => {
+    await allow(req, "application.configure");
+    await (await directory.of(req.params.id)).cancel(req.params.id, actorOf(req));
+    return noContent(reply);
+  });
+
+  // ---- platforms: connected by owners, because each holds a credential --------------------------------
+
+  app.get("/api/application-hosts", async (req) => {
+    await allow(req, "application.hosts");
+    return { hosts: await directory.hosts.list(), kinds: directory.hosts.types.map(({ kind, name }) => ({ kind, name })) };
+  });
+  app.post("/api/application-hosts", limited, async (req, reply) => {
+    await allow(req, "application.hosts");
+    await directory.hosts.add(parse(applicationHostSchema, req.body), actorOf(req));
+    return reply.code(201).send({ ok: true });
+  });
+  app.put<IdParams>("/api/application-hosts/:id", limited, async (req) => {
+    await allow(req, "application.hosts");
+    await directory.hosts.update(req.params.id, parse(applicationHostUpdateSchema, req.body), actorOf(req));
+    return { ok: true };
+  });
+  app.delete<IdParams & { Querystring: { forget?: string } }>("/api/application-hosts/:id", async (req, reply) => {
+    await allow(req, "application.hosts");
+    await directory.removeHost(req.params.id, req.query.forget === "1", actorOf(req));
+    return noContent(reply);
+  });
+  app.get<IdParams>("/api/application-hosts/:id/nodes", async (req) => {
+    await allow(req, "application.create");
+    return directory.remote.nodes(req.params.id);
+  });
+  app.post<IdParams>("/api/application-hosts/:id/check", async (req) => {
+    await allow(req, "application.create");
+    return { issues: await directory.remote.check(req.params.id, parse(hostCheckSchema, req.body).definition) };
   });
 
   // ---- backups ----------------------------------------------------------------------------
 
   app.get<IdParams>("/api/applications/:id/backups", async (req) => {
     await allow(req, "application.view");
-    return backups.list((await applications.row(req.params.id)).id);
+    return (await directory.of(req.params.id)).backups(req.params.id);
   });
   app.post<IdParams>("/api/applications/:id/backups", limited, async (req, reply) => {
     await allow(req, "application.backup");
-    await applications.row(req.params.id);
-    void backups.create(req.params.id, "manual", actorOf(req)).catch(() => undefined);
+    void (await directory.of(req.params.id)).createBackup(req.params.id, "manual", actorOf(req)).catch(() => undefined);
     return reply.code(202).send({ ok: true });
+  });
+  type BackupParams = { Params: { id: string; backup: string } };
+  app.post<BackupParams>("/api/applications/:id/backups/:backup/restore", limited, async (req, reply) => {
+    await allow(req, "application.restore");
+    await under((await directory.of(req.params.id)).restoreBackup(req.params.id, req.params.backup, actorOf(req)));
+    return reply.code(202).send({ applicationId: req.params.id });
+  });
+  app.delete<BackupParams>("/api/applications/:id/backups/:backup", async (req, reply) => {
+    await allow(req, "application.delete");
+    await (await directory.of(req.params.id)).deleteBackup(req.params.id, req.params.backup, actorOf(req));
+    return noContent(reply);
   });
   app.get("/api/application-backups", async (req) => {
     await allow(req, "application.restore");
@@ -170,7 +226,7 @@ export async function applicationRoutes(app: FastifyInstance, ctx: AppContext) {
   const network = async (id: string) => ({ tunnels: await tunnels.list(id), relay: (await ctx.settings.get()).tunnelVps !== null });
   app.get<IdParams>("/api/applications/:id/tunnels", async (req) => {
     await allow(req, "application.expose");
-    return network((await applications.row(req.params.id)).id);
+    return network((await docker.row(req.params.id)).id);
   });
   app.put<IdParams>("/api/applications/:id/tunnels", limited, async (req) => {
     await allow(req, "application.expose");

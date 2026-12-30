@@ -14,16 +14,16 @@ import { EventList } from "../activity";
 import { MetricChart } from "../charts";
 import { CopyButton } from "../copy-button";
 import { Unavailable } from "../status";
-import { EXPOSURE_LABEL, portText, publishedPortsOf, StoredValue, webAddress } from "./parts";
+import { endpointText, EXPOSURE_LABEL, portText, publishedPortsOf, SCOPE_LABEL, StoredValue, webAddress } from "./parts";
 
 export function OverviewTab({ application: a, stream }: { application: ApplicationDetail; stream: ApplicationStream }) {
   const activity = useQuery({ queryKey: ["activity", "application", a.id], queryFn: () => api.get<ActivityEvent[]>(`/api/activity?limit=8&applicationId=${a.id}`) });
-  const ports = publishedPortsOf(a.ports);
+  const ports = a.host ? [] : publishedPortsOf(a.ports);
   return (
     <div className="grid gap-10 lg:grid-cols-3">
       <div className="min-w-0 space-y-10 lg:col-span-2">
         {a.capabilities.connect && <Connection application={a} />}
-        <Load application={a} stream={stream} />
+        {a.capabilities.metrics && a.status !== "waiting" && <Load application={a} stream={stream} />}
         {a.capabilities.services && <Services services={a.services} />}
         <Section title="Recent activity">
           <Panel>{activity.data ? <EventList events={activity.data} compact /> : <Skeleton className="m-4 h-16" />}</Panel>
@@ -45,9 +45,30 @@ export function OverviewTab({ application: a, stream }: { application: Applicati
             </Panel>
           </Section>
         )}
+        {a.host && a.endpoints.length > 0 && <Endpoints application={a} />}
         <Version application={a} />
       </div>
     </div>
+  );
+}
+
+/** Where a platform makes the application reachable. It decides that; here it can only be read. */
+function Endpoints({ application: a }: { application: ApplicationDetail }) {
+  return (
+    <Section title="Addresses">
+      <Panel className="divide-y divide-border text-[13px]">
+        {a.endpoints.map((e) => (
+          <div key={`${e.name}${e.protocol}${e.port}`} className="space-y-0.5 px-4 py-3">
+            <p className="text-xs text-muted-foreground">{e.name} · {SCOPE_LABEL[e.scope]}</p>
+            <div className="flex items-center justify-between gap-2">
+              {e.url && e.open ? <a href={e.url} target="_blank" rel="noreferrer" className="min-w-0 break-all font-mono underline underline-offset-2">{e.url}</a> : <span className="min-w-0 break-all font-mono">{endpointText(e)}</span>}
+              {e.host && <CopyButton value={endpointText(e)} />}
+            </div>
+            {(!e.open || e.message) && <p className="break-words text-xs text-muted-foreground">{e.message ?? "Not open"}</p>}
+          </div>
+        ))}
+      </Panel>
+    </Section>
   );
 }
 
@@ -55,14 +76,14 @@ export function OverviewTab({ application: a, stream }: { application: Applicati
 function Connection({ application: a }: { application: ApplicationDetail }) {
   const canReveal = useCan("application.configure");
   return (
-    <Section title="Use with a Minecraft server" description="Enter these values in the plugin's configuration, for a server on this computer.">
+    <Section title="Use with a Minecraft server" description={a.host ? `Enter these values in the plugin's configuration. The computer of the server has to reach ${a.host.name}'s network.` : "Enter these values in the plugin's configuration, for a server on this computer."}>
       <Panel>
         <dl className="divide-y divide-border text-[13px]">
           {a.connection.map((c) => (
             <div key={c.label} className="flex min-h-11 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2">
               <dt className="w-24 shrink-0 text-muted-foreground">{c.label}</dt>
               <dd className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                {c.value !== null ? <><span className="min-w-0 break-all font-mono">{c.value}</span><CopyButton value={c.value} /></> : canReveal ? <StoredValue applicationId={a.id} name={c.secret!} /> : <span className="text-muted-foreground">Ask an administrator</span>}
+                {c.value !== null ? <><span className="min-w-0 break-all font-mono">{c.value}</span><CopyButton value={c.value} /></> : !a.capabilities.reveal ? <span className="text-muted-foreground">Kept by {a.host?.name}</span> : canReveal ? <StoredValue applicationId={a.id} name={c.secret!} /> : <span className="text-muted-foreground">Ask an administrator</span>}
               </dd>
             </div>
           ))}
@@ -146,13 +167,13 @@ function Load({ application: a, stream }: { application: ApplicationDetail; stre
   const limit = a.definition.services.some((s) => s.memoryMb === 0) ? null : a.definition.services.reduce((n, s) => n + (s.memoryMb ?? DEFAULT_APP_MEMORY_MB), 0) * 1024 ** 2;
   const none = <Unavailable reason="The application is not running" />;
   const empty = a.status === "stopped" ? "The application is stopped" : "No readings yet";
-  const common = { from, to, empty, gapMs: range === "1h" ? undefined : range === "24h" ? 3 * 60_000 : 3 * 3_600_000 };
+  const common = { from, to, empty, gapMs: range === "1h" ? (a.host ? 3 * 60_000 : undefined) : range === "24h" ? 3 * 60_000 : 3 * 3_600_000 };
   return (
-    <Section title="Load" actions={<SegmentedControl aria-label="Time range" value={range} onValueChange={setRange} options={RANGES} />}>
+    <Section title="Load" actions={<SegmentedControl aria-label="Time range" value={range} onValueChange={setRange} options={a.host ? RANGES.filter((r) => r.value !== "30d") : RANGES} />}>
       <div className="grid gap-4 md:grid-cols-2">
         <MetricChart title="CPU" {...common} points={series("cpu")} max={Math.max(10, Math.ceil(peak("cpu") / 10) * 10)} format={pct} axisFormat={(v) => `${Math.round(v)}%`} stat={{ value: now?.cpuPercent != null ? pct(now.cpuPercent) : none, detail: detail("cpu", pct), hint: "100% equals one fully used core", icon: <Cpu /> }} />
         <MetricChart title="Memory" {...common} points={series("memory")} max={Math.max(limit ?? 0, peak("memory"), 64 * 1024 ** 2)} reference={limit && a.capabilities.limits ? { value: limit, label: "limit" } : undefined} format={(v) => formatBytes(v)} stat={{ value: now?.memoryBytes != null ? formatBytes(now.memoryBytes) : none, detail: detail("memory", formatBytes), hint: limit && a.capabilities.limits ? `Limit ${formatBytes(limit)}` : "No limit", icon: <MemoryStick /> }} />
-        {a.capabilities.network && <MetricChart title="Network" className="md:col-span-2" {...common} points={series("net")} max={Math.max(1024, peak("net"))} format={rate} stat={{ value: now?.rxPerSecond != null ? rate((now.rxPerSecond ?? 0) + (now.txPerSecond ?? 0)) : none, detail: detail("net", rate), hint: "Received and sent together", icon: <Network /> }} />}
+        {(a.capabilities.network || a.host) && <MetricChart title="Network" className="md:col-span-2" {...common} points={series("net")} max={Math.max(1024, peak("net"))} format={rate} stat={{ value: now?.rxPerSecond != null ? rate((now.rxPerSecond ?? 0) + (now.txPerSecond ?? 0)) : none, detail: detail("net", rate), hint: "Received and sent together", icon: <Network /> }} />}
       </div>
     </Section>
   );

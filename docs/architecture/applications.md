@@ -1,6 +1,6 @@
 # Applications
 
-**Status: built (2026-12-30), not released.** This is the design as implemented; what was verified is in [STATUS.md](../STATUS.md), the user guide is [Applications](https://craftpanel.vctr.site/docs/guides/applications/).
+**Status: released in 1.5.0 (2026-12-30); connected platforms (section 12) are built, not released.** This is the design as implemented; what was verified is in [STATUS.md](../STATUS.md), the user guide is [Applications](https://craftpanel.vctr.site/docs/guides/applications/).
 
 ## 1. Boundaries
 
@@ -14,7 +14,7 @@ Someone who runs Minecraft servers with CraftPanel can also run the things aroun
 4. **Relevant or absent.** A tab exists only if the application has that capability; advanced settings are folded away.
 5. **Add, don't rebuild.** Minecraft code moves only where something is really shared.
 
-**Not included:** building images, Kubernetes/Swarm, several hosts, a terminal in the browser, a built-in HTTPS reverse proxy with domains, a file manager for volumes, automatic updates, per-application user roles, assistant tools, moving existing Minecraft servers into containers.
+**Not included:** building images, Kubernetes/Swarm, looking after other machines itself (a connected platform does that, section 12), a terminal in the browser, a built-in HTTPS reverse proxy with domains, a file manager for volumes, automatic updates, per-application user roles, assistant tools, moving existing Minecraft servers into containers.
 
 ## 2. What the existing code means for this
 
@@ -62,6 +62,7 @@ Considered and rejected: the socket in the dashboard (root for anyone who breaks
 
 | Place | Contents |
 | --- | --- |
+| `packages/workloads` | `WorkloadProvider` for connected platforms, their adapters, contracts and mocks; registry client |
 | `packages/containers` (new) | `ContainerEngine`, Engine API client, Compose reader and policy, service protocol |
 | `apps/api/src/containers.ts` (new entry) | The container service, bundled separately |
 | `apps/api/src/services/applications/` | Orchestration, registries, secrets, updates, backups, monitoring |
@@ -77,13 +78,15 @@ Only new tables and nullable columns, so existing data isn't rewritten.
 
 | Table | Contents |
 | --- | --- |
-| `applications` | Name, source, blueprint, `definition` (services, images, ports, volumes, limits), volume generations, desired state, last error, auto-start, `host_id` (always `local` for now) |
+| `applications` | Name, source, blueprint, `definition` (services, images, ports, volumes, limits), volume generations, desired state, last error, auto-start, `host_id` (`local`, or a connected platform) |
 | `application_revisions` | Definition, images with digests, reason, who, when, result. Basis for history and rollback |
 | `application_secrets` | Name and encrypted value |
 | `application_backups` | Like `backups`, for applications |
 | `application_tunnels` | Port, provider, address |
 | `application_metric_buckets` | CPU, memory, network; same retention as servers |
 | `registries` | Host, user name, encrypted token |
+| `application_hosts` | Connected platforms: kind, name, address, encrypted credential, own CA, paused |
+| `application_placements` | For an application on a platform: which workload it is, the change that waits, what the platform said last |
 | `jobs`, `events`, `schedules` | New nullable `application_id` |
 
 **The definition** (`applicationDefinitionSchema` in `packages/shared`) is the centre: dashboard, API and container service validate with the same strict schema, and a deployment is built only from its fields.
@@ -121,7 +124,7 @@ Commands are argument lists, never a shell. Containers and volumes carry labels 
 | `application.view` | Viewer |
 | `application.control`, `application.logs`, `application.backup` | Operator |
 | `application.create`, `.configure`, `.delete`, `.expose`, `.restore` | Administrator |
-| `registry.manage`, switching Applications on | Owner |
+| `registry.manage`, `application.hosts`, switching Applications on | Owner |
 
 Logs need Operator because applications often print credentials. Users limited to selected servers see no applications at all, enforced in the API, in lists and in `Hub`. Existing users keep exactly the server access they have.
 
@@ -191,3 +194,66 @@ One pure function in `packages/shared` derives them from specification, blueprin
 - **With Docker** (`CRAFTPANEL_TEST_DOCKER`): the engine itself in `packages/containers/test/docker.test.ts`; the dashboard with `E2E_APPLICATIONS=1 pnpm test:e2e`.
 - **Real scenarios:** `applications.mjs`, `applications-service.mjs` and `applications-luckperms.mjs` in `scripts/real-tests/`.
 - **CI:** area `applications` in `scripts/ci-changes.mjs`, on Linux x64 and ARM64.
+- **Connected platforms:** `packages/workloads/test`, `apps/api/test/application-hosts.test.ts` and `E2E_PLATFORMS=1 pnpm test:e2e`, all against a mock that is checked with the platform's own contract (section 12).
+
+## 12. Connected platforms
+
+An application runs on this computer or on a platform that somebody already uses for such things. A platform is an optional, replaceable infrastructure provider. Orbit is the first one; nothing outside its adapter knows it.
+
+```
+Routes, schedules, live channel
+        │
+ApplicationDirectory ── by applications.host_id ──┬─ LocalApplications ──▶ ContainerEngine ──▶ Docker here   (as before)
+        (ApplicationBackend)                      └─ RemoteApplications ─▶ WorkloadProvider ─▶ platform's API
+                                                                              └─ packages/workloads/src/orbit
+```
+
+**Two interfaces, on purpose.** `ContainerEngine` is a bare engine: CraftPanel deploys, updates, backs up and measures with it. A platform does all of that itself, so forcing it behind the same calls would mean doing its work twice or faking a Docker. The common abstraction is therefore one level up: `ApplicationBackend` (`apps/api/src/services/applications/backend.ts`), what the dashboard can do with an application wherever it runs. `WorkloadProvider` (`packages/workloads/src/provider.ts`) is what a platform has to offer below it.
+
+**The local path doesn't depend on any of it.** `LocalApplications` passes calls to the same services as before. Without a connected platform there is no request, no timer and no choice in the interface. With one, neither side waits for the other: a missing Docker doesn't stop a platform, and an unreachable platform doesn't stop Docker.
+
+### Who holds what
+
+| CraftPanel | Platform |
+| --- | --- |
+| The definition, its history and who changed it | What really runs, its state, addresses and load |
+| Which workload an application is (`reference` = `craftpanel/<id>`, sent when it is created) | Node choice, ports, networking |
+| A change that waits for approval, and its secret values until they are handed over | Secrets from then on, and data |
+| The platform's address and credential | Backups, updates and going back |
+
+CraftPanel's copy of the platform's state is a memory for the time it can't be reached, never a source. Applications run on without CraftPanel; when it is back, it reads what is.
+
+### Changes
+
+`check` (what can't work there, before anything is sent) → tags are resolved to digests at the registry → `propose` → where the platform wants it, somebody there approves → the change is sent → CraftPanel reads the workload until it has settled → revision.
+
+- **A request that got no answer** may have worked. Creating repeats with the same `reference`, which gives the same workload; afterwards the workload tells how it went.
+- **Silence is not failure.** While a platform doesn't answer, its applications are "Connection lost"; nothing is reported as crashed, and a change that couldn't be sent is sent again (30 seconds to 10 minutes apart). A restart of CraftPanel picks up where it was: the stage is in `application_placements.pending`.
+- **Revisions.** Every change carries the revision it is based on. If somebody changed the workload meanwhile, the platform refuses, and CraftPanel says so instead of overwriting it. A definition changed at the platform shows as "Changed on …".
+- **Errors** have one set of kinds (`WorkloadError`) for all adapters, and become the usual `AppError` with a hint.
+
+### Capabilities
+
+`discover()` returns what the platform *and* the credential allow (`WORKLOAD_FEATURES`). `ApplicationCapabilities` follow from it, and the interface shows nothing that isn't there: no Network tab (the platform opens ports), no looking up of passwords, no start with this computer, backups without download.
+
+### Security
+
+- The credential is encrypted with the key of the other secrets, never sent to the browser and only ever sent to the address it was entered for; a new address needs it again. Only owners manage platforms.
+- HTTPS is required except on this computer, optionally with an own CA. Redirects aren't followed; answers have a size and time limit and are checked against the contract before use.
+- CraftPanel never asks for a runtime socket or a shell there, and never approves its own proposals.
+- After a CraftPanel backup is imported, connections are paused, so that two CraftPanels don't look after the same applications.
+
+### Orbit
+
+`packages/workloads/contract/orbit-service-v1.yaml` is a copy of Orbit's OpenAPI contract and the only source for the adapter: `contract.gen.ts` is generated from it, requests are checked against it before they leave, and the mock (`OrbitMock`) validates both sides with it independently. Endpoints that aren't in it don't exist. To take over a new version:
+
+```bash
+node scripts/orbit-contract.mjs --from <orbit>/contracts/service-api/v1.yaml   # copy and generate
+node scripts/orbit-contract.mjs --check                                        # what the unit test checks
+```
+
+What Orbit doesn't offer (replacing the entrypoint, shell health checks, folders of a computer, extra capabilities, shared volumes, volumes that can only be read) is refused with the reason before anything is proposed. That is why the Redis and Luanti templates run only on this computer.
+
+### Another platform
+
+Implement `ProviderType` and `WorkloadProvider` in `packages/workloads/src/<name>/`, and add it to `PROVIDERS`. Services, routes, database and interface stay as they are.

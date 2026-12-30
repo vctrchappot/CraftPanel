@@ -12,7 +12,7 @@ import { useCan } from "@/lib/auth";
 import { useApplications, useApplicationsState } from "@/lib/queries";
 import { ApplicationBadge } from "../status";
 import { ApplicationBackupTable } from "./backups";
-import { applicationKind, ApplicationIcon, EngineProblem, EXPOSURE_LABEL, portText, publishedPortsOf } from "./parts";
+import { applicationKind, ApplicationIcon, EngineProblem, EXPOSURE_LABEL, HostProblem, portText, publishedPortsOf, SCOPE_LABEL } from "./parts";
 
 /** What to show while the section is off or not for this user; null when it can be used. */
 export function ApplicationsGate({ children }: { children: React.ReactNode }) {
@@ -40,6 +40,7 @@ export function ApplicationsView() {
 function List() {
   const state = useApplicationsState();
   const applications = useApplications();
+  const hosts = state.data?.hosts ?? [];
   const router = useRouter();
   const canCreate = useCan("application.create");
   const canRestore = useCan("application.restore");
@@ -51,7 +52,9 @@ function List() {
   return (
     <div className="space-y-6">
       <PageHeader title="Applications" description="Databases, bots and other programs next to your game servers." actions={!!applications.data?.length && create} />
-      <EngineProblem state={state.data} />
+      {/* Without Docker, platforms may still be all somebody uses. */}
+      {(!hosts.length || applications.data?.some((a) => !a.host)) && <EngineProblem state={state.data} />}
+      {hosts.filter((h) => !h.paused && applications.data?.some((a) => a.host?.id === h.id)).map((h) => <HostProblem key={h.id} host={h} />)}
       {applications.isLoading ? (
         <Skeleton className="h-48 rounded-lg" />
       ) : !applications.data?.length ? (
@@ -63,13 +66,16 @@ function List() {
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Name</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
+                {hosts.length > 0 && <th className="px-4 py-2.5 font-medium">Runs on</th>}
                 <th className="px-4 py-2.5 font-medium">Port</th>
                 <th className="px-4 py-2.5 font-medium">Reachable from</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {applications.data.map((a) => {
-                const ports = publishedPortsOf(a.ports);
+                const published = publishedPortsOf(a.ports);
+                const ports = a.host ? a.endpoints.map((e) => portText({ host: e.port, protocol: e.protocol })) : published.map(portText);
+                const reach = a.host ? a.endpoints[0] && SCOPE_LABEL[a.endpoints[0].scope] : published.length ? EXPOSURE_LABEL[published.some((p) => p.exposure === "network") ? "network" : "local"] : null;
                 return (
                   <tr key={a.id} className="cursor-pointer transition-colors hover:bg-muted/40" onClick={() => router.push(`/application/?id=${a.id}`)}>
                     <td className="px-4 py-3">
@@ -87,8 +93,9 @@ function List() {
                         {a.updateAvailable && <Badge variant="outline">Update</Badge>}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-mono tabular-nums">{ports.map(portText).join(", ") || "—"}</td>
-                    <td className="px-4 py-3 text-muted-foreground">{ports.length ? EXPOSURE_LABEL[ports.some((p) => p.exposure === "network") ? "network" : "local"] : "—"}</td>
+                    {hosts.length > 0 && <td className="px-4 py-3 text-muted-foreground">{a.host ? <>{a.host.name}{a.host.node && <span className="block text-xs">{a.host.node}</span>}</> : "This computer"}</td>}
+                    <td className="px-4 py-3 font-mono tabular-nums">{ports.join(", ") || "—"}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{reach ?? "—"}</td>
                   </tr>
                 );
               })}

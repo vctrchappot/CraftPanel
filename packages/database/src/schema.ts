@@ -332,7 +332,7 @@ export const jobs = sqliteTable(
  */
 export const applications = sqliteTable("applications", {
   id: text("id").primaryKey(),
-  /** The computer it runs on; only this one so far. */
+  /** Where it runs: "local" for this computer, otherwise the id of an `application_hosts` row. */
   hostId: text("host_id").notNull().default("local"),
   name: text("name").notNull(),
   description: text("description").notNull().default(""),
@@ -449,6 +449,45 @@ export const registries = sqliteTable("registries", {
   token: text("token").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+/** Connected platforms that run applications elsewhere (packages/workloads); none by default. */
+export const applicationHosts = sqliteTable("application_hosts", {
+  id: text("id").primaryKey(),
+  /** Which provider speaks to it. */
+  kind: text("kind").notNull(),
+  name: text("name").notNull().unique(),
+  url: text("url").notNull(),
+  /** Encrypted, never sent back to the browser. */
+  credential: text("credential").notNull(),
+  /** Certificate of its own authority, trusted instead of the usual ones. */
+  ca: text("ca"),
+  /** Nothing is sent to it while this is on. */
+  paused: integer("paused", { mode: "boolean" }).notNull().default(false),
+  /** What it said about itself last, as JSON. */
+  info: text("info"),
+  lastSeenAt: integer("last_seen_at"),
+  createdAt: integer("created_at").notNull(),
+});
+
+/** Which workload of a platform an application is, and what the platform said about it last. */
+export const applicationPlacements = sqliteTable(
+  "application_placements",
+  {
+    applicationId: text("application_id").primaryKey().references(() => applications.id, { onDelete: "cascade" }),
+    hostId: text("host_id").notNull(),
+    /** null until the platform took it on. */
+    workloadId: text("workload_id"),
+    nodeId: text("node_id"),
+    /** Names of the values the platform holds. The values themselves are only kept until it has taken them. */
+    secrets: text("secrets").notNull().default("[]"),
+    /** A change that waits for approval or is being applied, as JSON. */
+    pending: text("pending"),
+    /** The workload as the platform described it last, as JSON. */
+    observed: text("observed"),
+    observedAt: integer("observed_at"),
+  },
+  (t) => [uniqueIndex("application_placements_workload_idx").on(t.hostId, t.workloadId)],
+);
 
 export const appSettings = sqliteTable("app_settings", {
   key: text("key").primaryKey(),

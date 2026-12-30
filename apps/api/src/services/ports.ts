@@ -1,6 +1,6 @@
 import { applications, eq, isNotNull, serverTunnels, servers, type Database } from "@craftpanel/database";
 import { isPortAvailable, isUdpPortAvailable } from "@craftpanel/network";
-import { conflict, type ApplicationDefinition, type AppPortProtocol } from "@craftpanel/shared";
+import { conflict, LOCAL_HOST, type ApplicationDefinition, type AppPortProtocol } from "@craftpanel/shared";
 
 export interface PortUse { port: number; protocol: AppPortProtocol }
 export const portKey = (p: PortUse) => `${p.protocol}:${p.port}`;
@@ -8,7 +8,7 @@ export const portKey = (p: PortUse) => `${p.protocol}:${p.port}`;
 /** Ports of this computer an application takes. */
 export const publishedPorts = (d: ApplicationDefinition): PortUse[] => d.services.flatMap((s) => s.ports.flatMap((p) => (p.host === null ? [] : [{ port: p.host, protocol: p.protocol }])));
 
-/** Who has which port on this computer. Servers and applications keep theirs while they are stopped. */
+/** Who has which port on this computer; those of applications on other platforms are none of its business. Servers and applications keep theirs while they are stopped. */
 export class PortRegistry {
   constructor(private db: Database, private dashboardPort: number) {}
 
@@ -18,14 +18,14 @@ export class PortRegistry {
     for (const s of await this.db.select({ name: servers.name, port: servers.port }).from(servers)) out.set(`tcp:${s.port}`, `the server "${s.name}"`);
     const bedrock = await this.db.select({ name: servers.name, port: serverTunnels.bedrockPort }).from(serverTunnels).innerJoin(servers, eq(serverTunnels.serverId, servers.id)).where(isNotNull(serverTunnels.bedrockPort));
     for (const b of bedrock) for (const protocol of ["tcp", "udp"]) out.set(`${protocol}:${b.port}`, `Bedrock players of "${b.name}"`);
-    for (const a of await this.db.select({ id: applications.id, name: applications.name, definition: applications.definition }).from(applications))
+    for (const a of await this.db.select({ id: applications.id, name: applications.name, definition: applications.definition }).from(applications).where(eq(applications.hostId, LOCAL_HOST)))
       if (a.id !== except) for (const p of publishedPorts(JSON.parse(a.definition) as ApplicationDefinition)) out.set(portKey(p), `the application "${a.name}"`);
     return out;
   }
 
   /** The application that holds a TCP port, for new servers. */
   async applicationOn(port: number): Promise<string | null> {
-    for (const a of await this.db.select({ name: applications.name, definition: applications.definition }).from(applications))
+    for (const a of await this.db.select({ name: applications.name, definition: applications.definition }).from(applications).where(eq(applications.hostId, LOCAL_HOST)))
       if (publishedPorts(JSON.parse(a.definition) as ApplicationDefinition).some((p) => p.protocol === "tcp" && p.port === port)) return a.name;
     return null;
   }

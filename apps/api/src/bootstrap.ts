@@ -28,18 +28,22 @@ import { AssistantService } from "./services/assistant/service";
 import { MapService } from "./services/map";
 import { TunnelService, type TunnelOverrides } from "./services/tunnels/index";
 import { SetupRestoreService } from "./services/setup-restore";
+import { ORBIT, type ProviderType, type RegistryClient } from "@craftpanel/workloads";
 import { DockerEngine, EngineClient, type ContainerEngine } from "@craftpanel/containers";
 import { ApplicationService } from "./services/applications/service";
 import { ApplicationBackups } from "./services/applications/backups";
 import { ApplicationMonitor } from "./services/applications/monitor";
 import { ApplicationTunnels } from "./services/applications/tunnels";
+import { ApplicationDirectory, LocalApplications } from "./services/applications/backend";
+import { HostService } from "./services/applications/hosts";
+import { RemoteApplications } from "./services/applications/remote";
 import { SecretBox } from "./services/applications/secrets";
 import { PortRegistry } from "./services/ports";
 import { DEFAULT_CONTAINERS_SOCKET } from "./config";
 import { recoverSetupRestores } from "./setup-restore-transaction";
 
 /** Wire up persistence, runtime and services. Does not start listening. */
-export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch; tunnels?: TunnelOverrides; engine?: ContainerEngine; applications?: { settleMs?: number; pollMs?: number } } = {}): Promise<AppContext> {
+export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch; tunnels?: TunnelOverrides; engine?: ContainerEngine; applications?: { settleMs?: number; pollMs?: number }; platforms?: { types?: ProviderType[]; registry?: RegistryClient; pollMs?: number; retryMs?: number[] } } = {}): Promise<AppContext> {
   const L = config.layout;
   for (const dir of [L.root, L.servers, L.backups, L.java, L.cache, L.logs, L.tmp]) await fsp.mkdir(dir, { recursive: true });
   await recoverSetupRestores(L);
@@ -68,17 +72,22 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const engine = opts.engine ?? ("docker" in c ? new DockerEngine({ socket: c.docker, cli: c.cli, instance: `dev-${crypto.createHash("sha256").update(L.root).digest("hex").slice(0, 12)}` }) : new EngineClient(c.service));
   const ports = new PortRegistry(db, config.port);
   servers.hooks.portOwner.push((port) => ports.applicationOn(port));
-  const applications = new ApplicationService(db, engine, hub, activity, settings, jobs, ports, new SecretBox(L.root), opts.applications);
-  const applicationBackups = new ApplicationBackups(db, applications, settings, config);
-  const applicationMonitor = new ApplicationMonitor(db, applications, engine, hub);
-  const appBackups = new AppBackupService(database, servers, backups, activity, settings, config, jobs, { service: applications, backups: applicationBackups });
-  const schedules = new ScheduleService(db, servers, backups, activity, settings, appBackups, { service: applications, backups: applicationBackups });
+  const box = new SecretBox(L.root);
+  const docker = new ApplicationService(db, engine, hub, activity, settings, jobs, ports, box, opts.applications);
+  const applicationBackups = new ApplicationBackups(db, docker, settings, config);
+  const applicationMonitor = new ApplicationMonitor(db, docker, engine, hub);
+  const appBackups = new AppBackupService(database, servers, backups, activity, settings, config, jobs, { service: docker, backups: applicationBackups });
+  // Platforms beside this computer's Docker; without a connection none of this does anything.
+  const hosts = new HostService(db, box, activity, opts.platforms?.types ?? [ORBIT], { pollMs: opts.platforms?.pollMs, retryMs: opts.platforms?.retryMs });
+  const remote = new RemoteApplications(db, hosts, docker, hub, activity, jobs, box, opts.platforms?.registry, { pollMs: opts.platforms?.pollMs, retryMs: opts.platforms?.retryMs?.[0] });
+  const applications = new ApplicationDirectory(db, docker, new LocalApplications(docker, applicationBackups, applicationMonitor), remote, hosts);
+  const schedules = new ScheduleService(db, servers, backups, activity, settings, appBackups, applications);
   const game = new GameService(db, servers, activity, config);
   const pregen = new PregenService(servers, game);
   const maps = new MapService(servers, game, settings, activity);
   const proxies = new ProxyService(servers, game, activity);
   const tunnels = new TunnelService({ db, servers, proxies, game, settings, activity, dataDir: L.root }, opts.tunnels);
-  const applicationTunnels = new ApplicationTunnels(db, applications, tunnels, settings, path.join(L.root, "tunnels"), opts.tunnels);
+  const applicationTunnels = new ApplicationTunnels(db, docker, tunnels, settings, path.join(L.root, "tunnels"), opts.tunnels);
   const notifications = new NotificationService(settings, updates);
   const monitoring = new MonitoringService(db, servers, L.root);
   const rules = new RuleService(db, servers, backups, maps, notifications, activity, monitoring);

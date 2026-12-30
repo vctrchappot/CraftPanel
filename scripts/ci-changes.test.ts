@@ -50,6 +50,8 @@ describe("CI change areas", () => {
     only(["apps/web/src/components/applications/create.tsx"], "app", "applications");
     only(["deploy/craftpanel-containers.service"], "app", "applications", "install", "service");
     only(["scripts/real-tests/applications.mjs"], "app", "applications");
+    only(["tests/e2e-platforms/platforms.spec.mts"], "app", "applications");
+    only(["packages/workloads/contract/orbit-service-v1.yaml"], "app", "applications", "install", "service");
   });
 
   it("runs the areas a manual run picked, whatever changed", () => {

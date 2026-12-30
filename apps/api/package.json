@@ -20,6 +20,7 @@
     "@craftpanel/scheduler": "workspace:*",
     "@craftpanel/server-runtime": "workspace:*",
     "@craftpanel/shared": "workspace:*",
+    "@craftpanel/workloads": "workspace:*",
     "@fastify/cookie": "^11.1.6",
     "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.1.10",

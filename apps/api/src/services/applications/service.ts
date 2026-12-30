@@ -3,7 +3,7 @@ import type { z } from "zod";
 import { and, applicationMetricBuckets, applicationRevisions, applications, applicationSecrets, desc, eq, inArray, registries, scheduleRuns, schedules, type Database } from "@craftpanel/database";
 import { EngineError, isAllowedFolder, volumeName, type ContainerEngine, type DeployRequest, type EngineInfo, type RegistryAuth } from "@craftpanel/containers";
 import {
-  AppError, applicationCapabilities, applicationStatus, badRequest, BLUEPRINTS, conflict, connectionOf, notFound, parseImage, pinnedImage, secretsOf, volumesOf,
+  AppError, applicationCapabilities, applicationStatus, badRequest, BLUEPRINTS, conflict, connectionOf, LOCAL_HOST, notFound, parseImage, pinnedImage, secretsOf, volumesOf,
   type ApplicationCreateInput, type ApplicationDefinition, type ApplicationDetail, type ApplicationRevisionInfo, type ApplicationsState, type ApplicationStatus, type ApplicationSummary, type ApplicationUpdateInput, type ImageInfo, type registrySchema, type ServiceState,
 } from "@craftpanel/shared";
 import type { Hub } from "../../hub";
@@ -26,7 +26,7 @@ const SETTLE_MS = 3_000;
 export const parseDefinition = (r: { definition: string }) => JSON.parse(r.definition) as ApplicationDefinition;
 export const volumesInUse = (r: Pick<ApplicationRow, "volumes">) => JSON.parse(r.volumes) as Record<string, number>;
 const DEPLOYMENT_FAILED = "The last deployment failed";
-const secretContext = (id: string, name: string) => `application:${id}:${name}`;
+export const secretContext = (id: string, name: string) => `application:${id}:${name}`;
 
 /** Errors of the container engine as answers of the API. */
 export function asAppError(err: unknown): Error {
@@ -79,7 +79,9 @@ export class ApplicationService {
   ) {
     const again = "The application was started again with its last working version. Check it, then repeat the change.";
     for (const kind of ["application.deploy", "application.update", "application.restore", "application.backup"] as const)
-      jobs.onInterrupted(kind, { hint: kind === "application.backup" ? "No backup was written. Create it again." : again, cleanup: async (job) => { if (job.applicationId) this.interrupted.add(job.applicationId); } });
+      jobs.onInterrupted(kind, {
+        hint: async (job) => ((await this.isLocal(job.applicationId)) ? (kind === "application.backup" ? "No backup was written. Create it again." : again) : "The platform it runs on finishes or undoes this by itself. Look at the application's state."), cleanup: async (job) => { if (job.applicationId && (await this.isLocal(job.applicationId))) this.interrupted.add(job.applicationId); },
+      });
   }
   private interrupted = new Set<string>();
 
@@ -98,7 +100,7 @@ export class ApplicationService {
     return this.engineInfo;
   }
 
-  async state(): Promise<ApplicationsState> {
+  async state(): Promise<Omit<ApplicationsState, "hosts">> {
     const e = this.engineInfo;
     return {
       enabled: await this.enabled(),
@@ -106,12 +108,11 @@ export class ApplicationService {
     };
   }
 
-  async setEnabled(enabled: boolean, actor: Actor): Promise<ApplicationsState> {
+  async setEnabled(enabled: boolean, actor: Actor): Promise<void> {
     await this.settings.set({ applicationsEnabled: enabled });
     await this.activity.audit(actor, enabled ? "applications.enable" : "applications.disable", null);
     if (enabled) await this.start();
     else this.stop();
-    return this.state();
   }
 
   /** Connects if the section is on. Resolves after the first attempt. */
@@ -218,10 +219,17 @@ export class ApplicationService {
 
   // ---- reading -------------------------------------------------------------------------------
 
-  rows(): Promise<ApplicationRow[]> { return this.db.select().from(applications).orderBy(applications.createdAt); }
+  /** Those on this computer. Applications on other platforms belong to `RemoteApplications`. */
+  rows(): Promise<ApplicationRow[]> { return this.db.select().from(applications).where(eq(applications.hostId, LOCAL_HOST)).orderBy(applications.createdAt); }
+
+  private async isLocal(id: string | null) { return !!id && (await this.rows()).some((r) => r.id === id); }
+
+  async nameTaken(name: string, except?: string) {
+    return (await this.db.select({ id: applications.id, name: applications.name }).from(applications)).some((r) => r.id !== except && r.name.toLowerCase() === name.toLowerCase());
+  }
 
   async row(id: string): Promise<ApplicationRow> {
-    const [row] = await this.db.select().from(applications).where(eq(applications.id, id));
+    const [row] = await this.db.select().from(applications).where(and(eq(applications.id, id), eq(applications.hostId, LOCAL_HOST)));
     if (!row) throw notFound("Application");
     return row;
   }
@@ -247,7 +255,7 @@ export class ApplicationService {
     return {
       id: row.id, name: row.name, description: row.description, source: row.source, blueprint: row.blueprint, status: s.status, statusService: s.service, statusDetail: s.detail,
       images: [...new Set(d.services.map((x) => x.image))], ports: d.services.flatMap((x) => x.ports.map((p) => ({ ...p, service: x.name }))),
-      updateAvailable: Object.keys(JSON.parse(row.updates) as object).length > 0, createdAt: row.createdAt,
+      updateAvailable: Object.keys(JSON.parse(row.updates) as object).length > 0, createdAt: row.createdAt, host: null, endpoints: [],
     };
   }
 
@@ -262,7 +270,7 @@ export class ApplicationService {
       ...(await this.summary(row)), definition, capabilities: applicationCapabilities(definition, { limits: this.engineInfo?.limits ?? true, connect: connection.length > 0 }),
       services: definition.services.map((s) => this.live.get(id)?.find((l) => l.name === s.name) ?? { name: s.name, state: "missing", health: null, exitCode: null, outOfMemory: false, startedAt: null, restarts: 0 }),
       secrets: (await this.db.select({ name: applicationSecrets.name }).from(applicationSecrets).where(eq(applicationSecrets.applicationId, id))).map((s) => s.name).sort(),
-      autoStart: row.autoStart, desiredRunning: row.desiredRunning, lastError: row.lastError, revision: revision && { number: revision.number, createdAt: revision.createdAt }, updatesCheckedAt: row.updatesCheckedAt, connection,
+      autoStart: row.autoStart, desiredRunning: row.desiredRunning, lastError: row.lastError, revision: revision && { number: revision.number, createdAt: revision.createdAt }, updatesCheckedAt: row.updatesCheckedAt, connection, pending: null, drifted: false,
     };
   }
 
@@ -328,7 +336,8 @@ export class ApplicationService {
     if (row) await this.activity.audit(actor, "registry.delete", row.host);
   }
 
-  private async auth(image: string): Promise<RegistryAuth | null> {
+  /** The stored sign-in for the registry of an image. */
+  async auth(image: string): Promise<RegistryAuth | null> {
     const { registry } = parseImage(image);
     const [row] = await this.db.select().from(registries).where(eq(registries.host, registry));
     const password = row ? await this.box.open(row.token, `registry:${registry}`) : null;
@@ -410,7 +419,7 @@ export class ApplicationService {
   async create(input: ApplicationCreateInput, actor: Actor): Promise<ApplicationDetail> {
     this.requireEngine();
     if (input.blueprint && !BLUEPRINTS.some((b) => b.id === input.blueprint)) throw badRequest("This template doesn't exist");
-    if ((await this.rows()).some((r) => r.name.toLowerCase() === input.name.toLowerCase())) throw conflict(`There is already an application called "${input.name}"`);
+    if (await this.nameTaken(input.name)) throw conflict(`There is already an application called "${input.name}"`);
     this.requireSecrets(input.definition, input.secrets);
     this.checkFolders(input.definition);
     await this.ports.check(publishedPorts(input.definition));
@@ -427,7 +436,7 @@ export class ApplicationService {
   async update(id: string, input: ApplicationUpdateInput, actor: Actor): Promise<ApplicationDetail> {
     const row = await this.row(id);
     if (this.busy.has(id)) throw conflict("Something else is happening to this application right now", "Wait until it is finished.");
-    if (input.name && (await this.rows()).some((r) => r.id !== id && r.name.toLowerCase() === input.name!.toLowerCase())) throw conflict(`There is already an application called "${input.name}"`);
+    if (input.name && (await this.nameTaken(input.name, id))) throw conflict(`There is already an application called "${input.name}"`);
     const definition = input.definition ?? parseDefinition(row);
     const changed = (input.definition && JSON.stringify(input.definition) !== row.definition) || (input.autoStart !== undefined && input.autoStart !== row.autoStart) || Object.keys(input.secrets ?? {}).length > 0;
     if (changed) {
@@ -633,6 +642,21 @@ export class ApplicationService {
     await this.activity.event(null, "application.restarted", `${row.name} restarted`, { actor, applicationId: id });
   }
 
+  /** Everything the database has about an application. */
+  async erase(id: string) {
+    const mine = (await this.db.select({ id: schedules.id }).from(schedules).where(eq(schedules.applicationId, id))).map((s) => s.id);
+    if (mine.length) await this.db.delete(scheduleRuns).where(inArray(scheduleRuns.scheduleId, mine));
+    await this.db.delete(schedules).where(eq(schedules.applicationId, id));
+    await this.db.delete(applicationMetricBuckets).where(eq(applicationMetricBuckets.applicationId, id));
+    await this.db.delete(applications).where(eq(applications.id, id));
+  }
+
+  /** Tells dashboards after `erase`. */
+  async gone(id: string) {
+    await this.jobs.forgetApplication(id);
+    this.hub.broadcast({ type: "application-removed", applicationId: id });
+  }
+
   /** Removes the application with its data. A last backup is the caller's business. */
   async remove(id: string, actor: Actor) {
     const row = await this.row(id);
@@ -642,18 +666,13 @@ export class ApplicationService {
       await this.engine.removeVolumes(id, []);
       for (const hook of this.hooks.deleted) await hook(id).catch(() => undefined);
       const images = (await this.db.select().from(applicationRevisions).where(eq(applicationRevisions.applicationId, id))).flatMap((r) => Object.values(JSON.parse(r.images) as Record<string, string>));
-      const mine = (await this.db.select({ id: schedules.id }).from(schedules).where(eq(schedules.applicationId, id))).map((s) => s.id);
-      if (mine.length) await this.db.delete(scheduleRuns).where(inArray(scheduleRuns.scheduleId, mine));
-      await this.db.delete(schedules).where(eq(schedules.applicationId, id));
-      await this.db.delete(applicationMetricBuckets).where(eq(applicationMetricBuckets.applicationId, id));
-      await this.db.delete(applications).where(eq(applications.id, id));
+      await this.erase(id);
       const others = new Set((await this.db.select().from(applicationRevisions)).flatMap((r) => Object.values(JSON.parse(r.images) as Record<string, string>)));
       for (const image of new Set(images)) if (!others.has(image)) await this.dropImage(image);
       this.live.delete(id);
       this.lastSent.delete(id);
     });
-    await this.jobs.forgetApplication(id);
-    this.hub.broadcast({ type: "application-removed", applicationId: id });
+    await this.gone(id);
     await this.activity.event(null, "application.deleted", `Application "${row.name}" deleted`, { actor, level: "warn" });
     await this.activity.audit(actor, "application.delete", id, { name: row.name });
   }

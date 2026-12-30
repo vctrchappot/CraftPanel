@@ -37,7 +37,7 @@ describe("applications", () => {
     return { status: r.statusCode, body: r.body && r.headers["content-type"]?.toString().includes("json") ? r.json() : null };
   };
   const detail = async (id: string) => (await call("owner", "GET", `/applications/${id}`)).body as ApplicationDetail;
-  const idle = (id: string) => expect.poll(async () => !ctx.applications.isBusy(id) && (await ctx.database.db.select().from(jobs).where(eq(jobs.applicationId, id))).every((j) => j.state !== "running"), { timeout: 5000 }).toBe(true);
+  const idle = (id: string) => expect.poll(async () => !ctx.applications.docker.isBusy(id) && (await ctx.database.db.select().from(jobs).where(eq(jobs.applicationId, id))).every((j) => j.state !== "running"), { timeout: 5000 }).toBe(true);
   const definition = (o: Record<string, unknown> = {}) => ({ services: [{ name: "app", image: "demo:1", volumes: [{ name: "data", path: "/data" }], ...o }] });
   const make = async (name: string, o: Record<string, unknown> = {}, secrets = {}) => {
     const r = await call("owner", "POST", "/applications", { name, source: "image", definition: definition(o), secrets });
@@ -268,10 +268,10 @@ describe("applications", () => {
       const there = new FakeEngine();
       const next = await createContext(configFor(target), { engine: there, applications: { settleMs: 20, pollMs: 5 } });
       await next.applications.start();
-      expect(next.applications.status(await next.applications.row(id)).status).toBe("stopped");
-      if (!readable) await next.applications.setSecrets(id, { PW: "entered again" });
-      await next.applications.startApplication(id, { id: null, username: "t" });
-      await expect.poll(async () => next.applications.status(await next.applications.row(id)).status, { timeout: 5000 }).toBe("running");
+      expect(next.applications.docker.status(await next.applications.docker.row(id)).status).toBe("stopped");
+      if (!readable) await next.applications.docker.setSecrets(id, { PW: "entered again" });
+      await next.applications.docker.startApplication(id, { id: null, username: "t" });
+      await expect.poll(async () => next.applications.docker.status(await next.applications.docker.row(id)).status, { timeout: 5000 }).toBe("running");
       expect(there.volumes.get(`craftpanel-${id}-data-1`)).toBe("my data");
       expect(there.apps.get(id)!.request.secrets).toEqual({ PW: readable ? "s3cret-value" : "entered again" });
       next.applications.stop();

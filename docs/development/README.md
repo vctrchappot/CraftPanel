@@ -39,7 +39,7 @@ In development the dashboard calls the API cross-origin (`NEXT_PUBLIC_API_URL`),
 - `apps/api/test`: authentication, CSRF, Origin checks, the RBAC matrix for all roles, input validation, file-manager traversal, EULA enforcement, audit log, setup-token protection.
 - `tests/e2e`: the primary success path in a browser: setup → wizard → install → EULA → start → console command → settings → backup → stop → restore.
 
-Applications need a Docker Engine: set `CRAFTPANEL_DOCKER_SOCKET` (and `CRAFTPANEL_DOCKER_CLI`, if `docker` with Compose isn't in `PATH`) and `pnpm dev` talks to it directly, without the container service. `E2E_APPLICATIONS=1 pnpm test:e2e` runs their browser flows, `CRAFTPANEL_TEST_DOCKER=<socket> pnpm vitest run packages/containers` the engine tests. On a Mac, a Linux VM with Docker (Lima, for example) works. Don't export these variables for the normal test run: a backup test records every `CRAFTPANEL_*` variable.
+Applications need a Docker Engine: set `CRAFTPANEL_DOCKER_SOCKET` (and `CRAFTPANEL_DOCKER_CLI`, if `docker` with Compose isn't in `PATH`) and `pnpm dev` talks to it directly, without the container service. `E2E_APPLICATIONS=1 pnpm test:e2e` runs their browser flows, `CRAFTPANEL_TEST_DOCKER=<socket> pnpm vitest run packages/containers` the engine tests. `E2E_PLATFORMS=1 pnpm test:e2e` runs the flow with a connected platform against a mock and needs no Docker; `node scripts/orbit-contract.mjs` handles its [contract](../architecture/applications.md#orbit). On a Mac, a Linux VM with Docker (Lima, for example) works. Don't export these variables for the normal test run: a backup test records every `CRAFTPANEL_*` variable.
 
 ## Continuous integration
 

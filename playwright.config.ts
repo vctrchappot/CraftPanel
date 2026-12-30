@@ -14,7 +14,9 @@ export default defineConfig({
     testDir: "tests/e2e-applications",
     projects: [{ name: "setup", testMatch: "setup.ts" }, { name: "applications", testMatch: "*.spec.ts", dependencies: ["setup"] }],
   } : {}),
-  outputDir: process.env.E2E_APPLICATIONS ? "test-results/playwright-applications" : "test-results/playwright",
+  // A connected platform, played by a mock that is checked against its contract: needs no Docker, only the network.
+  ...(process.env.E2E_PLATFORMS ? { testDir: "tests/e2e-platforms" } : {}),
+  outputDir: process.env.E2E_PLATFORMS ? "test-results/playwright-platforms" : process.env.E2E_APPLICATIONS ? "test-results/playwright-applications" : "test-results/playwright",
   timeout: 15 * 60 * 1000,
   expect: { timeout: 15_000 },
   fullyParallel: !!process.env.E2E_APPLICATIONS,

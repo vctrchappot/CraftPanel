@@ -21,11 +21,12 @@ function followApplication(ctx: AppContext, client: HubClient, id: string): () =
     let tail = 500;
     // Docker or its service may restart while the page is open.
     while (!abort.signal.aborted) {
-      await ctx.applications.engine.followLogs(id, tail, (line) => {
+      await (await ctx.applications.of(id)).followLogs(id, tail, (line) => {
         // A program that floods its log loses the oldest of it, not the dashboard.
         if (lines.length >= 2000) lines.splice(0, 1000);
         lines.push({ ...line, seq: ++seq });
       }, abort.signal).catch(() => undefined);
+      // Docker is asked for what is new only; a platform decides itself where it begins.
       tail = 0;
       await new Promise((r) => setTimeout(r, 3000));
     }
@@ -98,10 +99,10 @@ export async function wsRoutes(app: FastifyInstance, ctx: AppContext) {
             const key = `application:${id}`;
             if (typeof id !== "string" || client.subscriptions.has(key) || client.subscriptions.size >= 20 || !canAccess(client.access, "application.view")) return;
             await ctx.applications.requireEnabled();
-            await ctx.applications.row(id);
+            const backend = await ctx.applications.of(id);
             if (client.subscriptions.has(key) || !ctx.hub.clients.has(client)) return;
             client.subscriptions.set(key, canAccess(client.access, "application.logs") ? followApplication(ctx, client, id) : () => undefined);
-            const metrics = ctx.applicationMonitor.latest(id);
+            const metrics = await backend.latest(id);
             if (metrics) ctx.hub.send(client, { type: "application-metrics", applicationId: id, metrics });
             return;
           }

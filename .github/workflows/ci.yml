@@ -429,6 +429,13 @@ jobs:
         run: pnpm test:e2e
         env:
           E2E_APPLICATIONS: 1
+      # A connected platform needs no Docker here, and mustn't depend on one.
+      - name: Dashboard flow with a connected platform (contract-checked mock)
+        if: matrix.part == 'dashboard'
+        run: pnpm test:e2e
+        env:
+          E2E_PLATFORMS: 1
+          CRAFTPANEL_DOCKER_SOCKET: ""
       - name: Installed service, every template, updates, switching off and uninstalling
         if: matrix.part == 'service'
         run: |

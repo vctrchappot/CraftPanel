@@ -1,0 +1,7 @@
+FROM scratch
+COPY server /server
+COPY --chown=1000:1000 data /data
+USER 1000
+EXPOSE 8080/tcp 9000/udp
+VOLUME /data
+CMD ["/server"]

@@ -9,8 +9,7 @@ import type { BackupService } from "./backups";
 import type { ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { AppBackupService } from "./app-backup";
-import type { ApplicationBackups } from "./applications/backups";
-import type { ApplicationService } from "./applications/service";
+import type { ApplicationDirectory } from "./applications/backend";
 
 type Row = typeof schedules.$inferSelect;
 const SCHEDULER_ACTOR: Actor = { id: null, username: "scheduler" };
@@ -27,7 +26,7 @@ export class ScheduleService {
     private activity: ActivityService,
     private settings: SettingsService,
     private appBackups: AppBackupService,
-    private applications: { service: ApplicationService; backups: ApplicationBackups },
+    private applications: ApplicationDirectory,
   ) {
     this.scheduler = new Scheduler(
       (id) => this.fire(id),
@@ -95,7 +94,7 @@ export class ScheduleService {
   async create(input: z.output<typeof scheduleSchema>, actor: Actor) {
     this.validate(input);
     if (input.serverId) await this.servers.row(input.serverId);
-    if (input.applicationId) await this.applications.service.row(input.applicationId);
+    if (input.applicationId) await this.applications.of(input.applicationId);
     const id = crypto.randomUUID();
     if (input.action === "application-backup" && input.payload.encrypted) {
       if (input.enabled && !input.backupPassphrase) throw badRequest("Enter a passphrase to encrypt this backup schedule");
@@ -118,7 +117,7 @@ export class ScheduleService {
       if (input.backupPassphrase) await this.appBackups.passphrases.set(id, input.backupPassphrase);
     }
     if (input.serverId) await this.servers.row(input.serverId);
-    if (input.applicationId) await this.applications.service.row(input.applicationId);
+    if (input.applicationId) await this.applications.of(input.applicationId);
     const [row] = await this.db
       .update(schedules)
       .set({ name: input.name, cron: input.cron, action: input.action, payload: JSON.stringify(input.payload), enabled: input.enabled, serverId: input.serverId ?? null, applicationId: input.applicationId ?? null })
@@ -270,14 +269,13 @@ export class ScheduleService {
   }
 
   private async executeApplication(id: string, action: string): Promise<string | void> {
-    const { service, backups } = this.applications;
-    if (!(await service.enabled())) return "SKIP:applications are switched off";
-    if (service.isBusy(id)) return "SKIP:something else is happening to it";
-    const running = service.running(id);
-    if (action === "backup") return void (await backups.create(id, "scheduled", SCHEDULER_ACTOR));
-    if (action === "start") return running ? "SKIP:already running" : service.startApplication(id, SCHEDULER_ACTOR);
-    if (!running) return "SKIP:not running";
-    return action === "stop" ? service.stopApplication(id, SCHEDULER_ACTOR) : service.restartApplication(id, SCHEDULER_ACTOR);
+    if (!(await this.applications.enabled())) return "SKIP:applications are switched off";
+    const backend = await this.applications.of(id);
+    if (backend.isBusy(id)) return "SKIP:something else is happening to it";
+    const running = await backend.running(id);
+    if (action === "backup") return backend.createBackup(id, "scheduled", SCHEDULER_ACTOR);
+    if (action === "start" ? running : !running) return `SKIP:${running ? "already" : "not"} running`;
+    return backend.control(id, action as "start" | "stop" | "restart", SCHEDULER_ACTOR);
   }
 
   stop() {
