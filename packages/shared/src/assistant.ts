@@ -41,7 +41,7 @@ export const ASSISTANT_PROVIDER_INFO: Record<AssistantProvider, AssistantProvide
 };
 
 /** Tool groups the owner can switch on or off. Each tool still checks the user's permission. */
-export const ASSISTANT_TOOL_GROUPS = ["servers", "console", "players", "plugins", "backups", "schedules", "settings", "files"] as const;
+export const ASSISTANT_TOOL_GROUPS = ["servers", "console", "players", "plugins", "backups", "schedules", "settings", "files", "applications"] as const;
 export type AssistantToolGroup = (typeof ASSISTANT_TOOL_GROUPS)[number];
 
 export const ASSISTANT_TOOL_GROUP_INFO: Record<AssistantToolGroup, { label: string; description: string }> = {
@@ -53,6 +53,7 @@ export const ASSISTANT_TOOL_GROUP_INFO: Record<AssistantToolGroup, { label: stri
   schedules: { label: "Automation", description: "List and create scheduled tasks" },
   settings: { label: "Server settings", description: "Read and change server.properties" },
   files: { label: "Files", description: "List, read and write text files in a server folder" },
+  applications: { label: "Applications", description: "Status, logs, start and stop, new applications, settings, updates and backups" },
 };
 
 /**
@@ -75,6 +76,8 @@ export interface AssistantSettings {
   minRole: Role;
   /** Model calls per request before the assistant has to stop and answer. */
   maxSteps: number;
+  /** Show what the model thought between its steps, for models that tell. */
+  showThoughts: boolean;
   /** Extra guidance added to the system prompt, e.g. house rules for the community. */
   instructions: string;
 }
@@ -89,8 +92,20 @@ export const ASSISTANT_DEFAULTS: AssistantSettings = {
   toolGroups: [...ASSISTANT_TOOL_GROUPS].filter((g) => g !== "files"),
   minRole: "operator",
   maxSteps: 10,
+  showThoughts: true,
   instructions: "",
 };
+
+/**
+ * Stored settings with everything newer versions added. Settings from before the assistant knew applications get that
+ * area too, unless the owner had taken away one of the usual ones.
+ */
+export function withAssistantDefaults(stored: Partial<AssistantSettings> | undefined): AssistantSettings {
+  const s = { ...ASSISTANT_DEFAULTS, ...stored };
+  const older = !!stored?.toolGroups && stored.showThoughts === undefined;
+  if (older && ASSISTANT_DEFAULTS.toolGroups.every((g) => g === "applications" || s.toolGroups.includes(g)) && !s.toolGroups.includes("applications")) s.toolGroups = [...s.toolGroups, "applications"];
+  return s;
+}
 
 export const assistantSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -106,6 +121,7 @@ export const assistantSettingsSchema = z.object({
   toolGroups: z.array(z.enum(ASSISTANT_TOOL_GROUPS)).max(ASSISTANT_TOOL_GROUPS.length),
   minRole: z.enum(ROLES),
   maxSteps: z.number().int().min(1).max(30),
+  showThoughts: z.boolean().default(true),
   instructions: z.string().max(4000),
 });
 
@@ -126,13 +142,22 @@ export const assistantDecisionSchema = z.object({
 export const ASSISTANT_CARDS = ["status", "performance", "players", "console", "backups"] as const;
 export type AssistantCard = (typeof ASSISTANT_CARDS)[number];
 
-export interface AssistantEmbed {
+/** A live card about an application instead of a server. */
+export interface AssistantApplicationEmbed {
+  card: "application";
+  applicationId: string;
+  name: string;
+}
+
+export interface AssistantServerEmbed {
   card: AssistantCard;
   serverId: string;
   serverName: string;
   /** Console card: only lines containing this text. */
   filter?: string;
 }
+
+export type AssistantEmbed = AssistantServerEmbed | AssistantApplicationEmbed;
 
 export type AssistantRisk = "read" | "change" | "risky";
 export type AssistantToolState = "waiting" | "running" | "done" | "failed" | "rejected";
@@ -141,6 +166,8 @@ export type AssistantItem =
   | { kind: "user"; text: string; at: number }
   /** `streaming`: the model is still writing this answer. */
   | { kind: "assistant"; text: string; at: number; streaming?: boolean }
+  /** What the model thought, as far as it tells: a summary, or nothing but the time it took. */
+  | { kind: "thought"; text: string; at: number; ms?: number; streaming?: boolean }
   | {
       kind: "tool";
       id: string;
@@ -150,8 +177,12 @@ export type AssistantItem =
       input: Record<string, unknown>;
       risk: AssistantRisk;
       state: AssistantToolState;
-      /** Short result or error shown under the call. */
+      /** The result, or what went wrong; shown when the step is opened. */
       result?: string;
+      /** The result in a few words, e.g. "TPS 19.8". */
+      brief?: string;
+      /** How long it took. */
+      ms?: number;
       /** A live card the dashboard draws in the conversation (the show_card tool). */
       embed?: AssistantEmbed;
       at: number;
@@ -165,6 +196,39 @@ export interface AssistantConversationView {
   status: "idle" | "running" | "awaiting";
   items: AssistantItem[];
   updatedAt: number;
+  /** Number of the last event this view contains; see AssistantEvent. */
+  seq: number;
+}
+
+/**
+ * What changed in a conversation, in order. Items are only added or replaced, never removed, so `index` stays valid.
+ */
+export type AssistantChange =
+  | { type: "item.add" | "item.update"; index: number; item: AssistantItem }
+  /** More text of an answer or a thought. */
+  | { type: "item.delta"; index: number; text: string };
+
+/** The changes of a short moment. `seq` counts up by one; whoever misses a number loads the conversation again. */
+export interface AssistantEvent {
+  id: string;
+  seq: number;
+  status: AssistantConversationView["status"];
+  updatedAt: number;
+  changes: AssistantChange[];
+}
+
+/** The conversation with an event applied; null when events in between are missing. */
+export function applyAssistantEvent(view: AssistantConversationView, event: AssistantEvent): AssistantConversationView | null {
+  if (event.id !== view.id || event.seq <= view.seq) return view;
+  if (event.seq !== view.seq + 1) return null;
+  const items = [...view.items];
+  for (const c of event.changes) {
+    if (c.type !== "item.delta") { items[c.index] = c.item; continue; }
+    const item = items[c.index];
+    if (item?.kind !== "assistant" && item?.kind !== "thought") return null;
+    items[c.index] = { ...item, text: item.text + c.text };
+  }
+  return { ...view, items, status: event.status, updatedAt: event.updatedAt, seq: event.seq };
 }
 
 /** What the dashboard needs to know to show (or hide) the assistant. */

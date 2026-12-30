@@ -2,7 +2,7 @@ import type { ApplicationLogLine, ApplicationMetrics, ApplicationSummary } from 
 import type { EffectiveLimits } from "./limits";
 import type { Access, Role, ServerRole, ServerScope } from "./roles";
 import type { ServerSoftware } from "./software";
-import type { AssistantConversationView } from "./assistant";
+import type { AssistantEvent } from "./assistant";
 export type { ServerSoftware };
 
 export type Edition = "java";
@@ -267,7 +267,7 @@ export type WsServerMessage =
   | { type: "application-metrics"; applicationId: string; metrics: ApplicationMetrics }
   | { type: "error"; message: string }
   /** A conversation with the AI assistant changed (sent only to the user it belongs to). */
-  | { type: "assistant"; conversation: AssistantConversationView };
+  | { type: "assistant"; event: AssistantEvent };
 
 /** Messages sent from browser to API over the WebSocket. */
 export type WsClientMessage =

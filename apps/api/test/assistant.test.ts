@@ -6,11 +6,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { auditLog, servers } from "@craftpanel/database";
 import { dataLayout } from "@craftpanel/server-runtime";
-import type { AssistantConversationView } from "@craftpanel/shared";
+import { applyAssistantEvent, withAssistantDefaults, type AssistantConversationView, type AssistantEvent } from "@craftpanel/shared";
 import { createContext } from "../src/bootstrap";
 import { buildApp } from "../src/app";
 import type { AppContext } from "../src/context";
 import type { AppConfig } from "../src/config";
+import { splitThought, summarisesThoughts } from "../src/services/assistant/llm";
+import { FakeEngine } from "./fake-engine";
 
 // The AI assistant against a scripted model: no network, every provider request is captured.
 
@@ -56,6 +58,7 @@ function anthropicEvents(m: AnthropicMessage) {
       out += ev("content_block_delta", { index, delta: { type: "text_delta", text: b.text } });
     } else if (b.type === "thinking") {
       out += ev("content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } });
+      if (b.thinking) out += ev("content_block_delta", { index, delta: { type: "thinking_delta", thinking: b.thinking } });
       out += ev("content_block_delta", { index, delta: { type: "signature_delta", signature: b.signature } });
     } else {
       out += ev("content_block_start", { index, content_block: { type: "tool_use", id: b.id, name: b.name, input: {} } });
@@ -127,7 +130,7 @@ beforeAll(async () => {
     profile: "local", serveWeb: false, logFormat: "json", tls: null, host: "127.0.0.1", port: 0, layout: dataLayout(root),
     corsOrigins: [], secureCookies: false, trustProxy: false, publicUrl: null, webDir: null, sessionTtlMs: 3600_000, logLevel: "silent", isLoopbackOnly: true,
   };
-  ctx = await createContext(config, { assistantFetch: fakeFetch });
+  ctx = await createContext(config, { assistantFetch: fakeFetch, engine: new FakeEngine(), applications: { settleMs: 20, pollMs: 5 } });
   app = await buildApp(ctx, { logger: false });
   const setup = await app.inject({ method: "POST", url: "/api/auth/setup", payload: { username: "owner", password: "owner-password-1" } });
   sessions.owner = { cookie: String(setup.headers["set-cookie"]).split(";")[0], csrf: setup.json().csrfToken };
@@ -201,18 +204,23 @@ describe("assistant settings", () => {
 
 describe("assistant conversations (Anthropic)", () => {
   it("runs read tools on its own and sends the results back", async () => {
-    const thinking = { type: "thinking", thinking: "", signature: "sig" };
+    const thinking = { type: "thinking", thinking: "The limit is in the settings.", signature: "sig" };
     script = [claude([thinking, toolUse("t1", "read_properties", {})], "tool_use"), claude([{ type: "text", text: "Max players is 20." }])];
     const v = await ask(sessions.operator, "How many players fit?");
-    expect(v.items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
-    expect(v.items[1]).toMatchObject({ kind: "tool", name: "read_properties", state: "done", risk: "read" });
+    expect(v.items.map((i) => i.kind)).toEqual(["user", "thought", "tool", "assistant"]);
+    expect(v.items[1]).toEqual({ kind: "thought", text: "The limit is in the settings.", at: expect.any(Number), ms: expect.any(Number) });
+    expect(v.items[2]).toMatchObject({ kind: "tool", name: "read_properties", state: "done", risk: "read", ms: expect.any(Number), result: expect.stringContaining("max-players: 20") });
 
     const first = requests[0];
     expect(first.url).toContain("/v1/messages");
     expect(first.body.model).toBe("claude-opus-5-5");
     expect(first.body.fallbacks).toBe("default");
     expect(first.headers["anthropic-beta"]).toContain("server-side-fallback-2026-07-01");
-    expect(String(first.body.system)).toContain("survival");
+    expect(first.body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    // Where the user is comes with the message: the instructions stay the same for the whole conversation.
+    expect(String(first.body.system)).not.toContain("survival");
+    expect((first.body.messages as { content: string }[])[0].content).toMatch(/"survival".*open[\s\S]*How many players fit\?$/);
+    expect(v.items[0]).toMatchObject({ text: "How many players fit?" });
     expect(String(first.body.system)).toContain("family friendly");
     // Settings tools are offered; file tools are switched off.
     const names = (first.body.tools as { name: string }[]).map((t) => t.name);
@@ -360,7 +368,7 @@ describe("assistant streaming and live cards", () => {
     await call(sessions.owner, "PUT", "/api/assistant/settings", { ...anthropicSettings, provider: "openai", model: "gpt-test", apiKey: "sk-openai", approval: "risky" });
     // A fake dashboard socket of the operator, to see what is pushed while the answer is written.
     const user = (await call(sessions.operator, "GET", "/api/auth/state")).json().user;
-    const pushed: { type: string; conversation?: AssistantConversationView }[] = [];
+    const pushed: { type: string; event: AssistantEvent }[] = [];
     const socket = { readyState: 1, bufferedAmount: 0, send: (d: string) => pushed.push(JSON.parse(d)) };
     const client = { socket, userId: user.id, username: "operator", access: user, sessionId: "s", subscriptions: new Map() } as never;
     ctx.hub.add(client);
@@ -384,9 +392,72 @@ describe("assistant streaming and live cards", () => {
     expect(JSON.parse(String((requests[1].body.messages as { role: string; content: string }[]).at(-1)!.content))).toMatchObject({ online: [] });
     expect(v.items[3]).toMatchObject({ text: "Nobody is **online**." });
     // Live pushes reached the user's socket, the last one with the finished conversation.
-    const views = pushed.filter((m) => m.type === "assistant").map((m) => m.conversation!);
-    expect(views.length).toBeGreaterThan(0);
-    expect(views.at(-1)!.items.at(-1)).toMatchObject({ text: "Nobody is **online**." });
+    const events = pushed.filter((m) => m.type === "assistant").map((m) => m.event);
+    expect(events.map((e) => e.seq)).toEqual(events.map((_, i) => i + 1));
+    let live: AssistantConversationView = { id: v.id, serverId, status: "idle", items: [], updatedAt: 0, seq: 0 };
+    for (const e of events) live = applyAssistantEvent(live, e)!;
+    const now = (await call(sessions.operator, "GET", `/api/assistant/conversations/${v.id}`)).json();
+    expect(live).toEqual(now);
+    // A gap is noticed, a repetition ignored.
+    expect(applyAssistantEvent(live, { ...events.at(-1)!, seq: live.seq + 2 })).toBeNull();
+    expect(applyAssistantEvent(live, events[0])).toBe(live);
+  });
+
+  it("sends only what is new while a long answer is written", async () => {
+    await call(sessions.owner, "PUT", "/api/assistant/settings", { ...anthropicSettings, provider: "ollama", model: "local", apiKey: "" });
+    const user = (await call(sessions.operator, "GET", "/api/auth/state")).json().user;
+    const events: AssistantEvent[] = [];
+    const client = { socket: { readyState: 1, bufferedAmount: 0, send: (d: string) => events.push(JSON.parse(d).event) }, userId: user.id, username: "operator", access: user, sessionId: "s", subscriptions: new Map() } as never;
+    ctx.hub.add(client);
+    // A local model that writes its thoughts into the answer, the tags cut in the middle.
+    const pieces = ["<thi", "nk>It is ", "a greeting.</th", "ink>\n\nHel", "lo ", "there."];
+    script = [() => new Response(new ReadableStream({
+      async start(c) {
+        for (const content of pieces) {
+          c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
+          await new Promise((r) => setTimeout(r, 90));
+        }
+        c.close();
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } })];
+    const { id } = (await call(sessions.operator, "POST", "/api/assistant/conversations", { message: "Hi", serverId })).json();
+    await expect.poll(() => events.at(-1)?.status, { timeout: 5000 }).toBe("idle");
+    ctx.hub.remove(client);
+    const changes = events.flatMap((e) => e.changes);
+    expect(changes.filter((c) => c.type === "item.delta").map((c) => c.type === "item.delta" && c.text)).toEqual(["a greeting.", "lo ", "there."]);
+    const v = (await call(sessions.operator, "GET", `/api/assistant/conversations/${id}`)).json();
+    expect(v.items.slice(1)).toMatchObject([{ kind: "thought", text: "It is a greeting." }, { kind: "assistant", text: "Hello there." }]);
+  });
+
+  it("keeps thoughts to itself when the owner wants that", async () => {
+    await call(sessions.owner, "PUT", "/api/assistant/settings", { ...anthropicSettings, showThoughts: false });
+    script = [claude([{ type: "thinking", thinking: "Hm.", signature: "s" }, { type: "text", text: "Yes." }])];
+    const v = await ask(sessions.operator, "Really?");
+    expect(v.items.map((i) => i.kind)).toEqual(["user", "assistant"]);
+    expect(requests[0].body.thinking).toBeUndefined();
+  });
+
+  it("says once where the user is and leaves the beginning of the conversation alone", async () => {
+    await call(sessions.owner, "PUT", "/api/assistant/settings", anthropicSettings);
+    script = [claude([{ type: "text", text: "One." }]), claude([{ type: "text", text: "Two." }]), claude([{ type: "text", text: "Three." }])];
+    const v = await ask(sessions.operator, "First");
+    await ask(sessions.operator, "Second", v.id);
+    await call(sessions.owner, "PUT", "/api/assistant/settings", { ...anthropicSettings, instructions: "New rules." });
+    await ask(sessions.operator, "Third", v.id);
+    const bodies = requests.map((r) => r.body as { system: string; tools: unknown; messages: { content: unknown }[] });
+    expect(bodies[2].messages[2].content).toBe("Second");
+    for (const b of bodies) {
+      expect(b.system).toBe(bodies[0].system);
+      expect(b.tools).toEqual(bodies[0].tools);
+      expect(b.messages.slice(0, 1)).toEqual(bodies[0].messages);
+    }
+  });
+
+  it("knows which models tell what they think", () => {
+    for (const m of ["claude-opus-5-6", "claude-sonnet-4-6", "claude-haiku-5-5", "claude-fable-5", "claude-opus-5"]) expect(summarisesThoughts(m), m).toBe(true);
+    for (const m of ["claude-haiku-4-5", "claude-opus-4-5-20251101", "claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "gpt-5"]) expect(summarisesThoughts(m), m).toBe(false);
+    expect(splitThought("<think>a</think> b")).toEqual({ thought: "a", text: "b" });
+    expect(splitThought("Use the <think> tag")).toEqual({ thought: "", text: "Use the <think> tag" });
   });
 
   it("shows a viewer a status card", async () => {
@@ -394,5 +465,113 @@ describe("assistant streaming and live cards", () => {
     script = [claude([toolUse("v1", "show_card", { card: "status" })], "tool_use"), claude([{ type: "text", text: "Here it is." }])];
     const v = await ask(sessions.viewer, "How is it?");
     expect(v.items.find((i) => i.kind === "tool")).toMatchObject({ state: "done", embed: { card: "status" } });
+  });
+});
+
+describe("assistant and applications", () => {
+  const settings = { ...anthropicSettings, minRole: "viewer", toolGroups: [...anthropicSettings.toolGroups, "applications"] };
+  const toolNames = (r: Captured) => (r.body.tools as { name: string }[]).map((t) => t.name);
+  const results = (r: Captured) => (r.body.messages as { content: { content: string; is_error: boolean }[] }[]).at(-1)!.content;
+  const decide = async (s: Session, id: string, toolCallId: string, approve = true) => {
+    const r = await call(s, "POST", `/api/assistant/conversations/${id}/decision`, { toolCallId, approve });
+    expect(r.statusCode, r.body).toBe(200);
+    return settle(s, id);
+  };
+  /** One tool call and the answer to it; approved when it asks. */
+  const use = async (s: Session, name: string, input: object) => {
+    const id = crypto.randomUUID();
+    script = [claude([toolUse(id, name, input)], "tool_use"), claude([{ type: "text", text: "Ok." }])];
+    // Past the route: the tests ask more often than its limit allows a person.
+    const token = decodeURIComponent(s.cookie.slice(s.cookie.indexOf("=") + 1));
+    const user = (await ctx.sessions.resolve(token))!;
+    let v = await settle(s, (await ctx.assistant.send(user, token, null, { message: "Do it" })).id);
+    const asked = v.status === "awaiting";
+    if (asked) v = await decide(s, v.id, id);
+    const item = v.items.find((i) => i.kind === "tool") as Extract<AssistantConversationView["items"][number], { kind: "tool" }>;
+    return { asked, item, told: results(requests.at(-1)!)[0].content };
+  };
+  const idle = (id: string) => expect.poll(async () => (await ctx.applications.list()).find((a) => a.id === id)?.status, { timeout: 5000 }).toBe("running");
+
+  it("offers the tools only while the section is on", async () => {
+    await call(sessions.owner, "PUT", "/api/assistant/settings", settings);
+    script = [claude([{ type: "text", text: "Off." }])];
+    await ask(sessions.owner, "What can I do with Applications?");
+    expect(toolNames(requests[0])).not.toContain("list_applications");
+    expect(requests[0].body.system).toContain("Applications are turned off here");
+
+    await call(sessions.owner, "PUT", "/api/applications/state", { enabled: true });
+    await expect.poll(async () => (await ctx.applications.state()).engine.connected).toBe(true);
+    script = [claude([{ type: "text", text: "On." }])];
+    await ask(sessions.owner, "What can I do with Applications?");
+    expect(toolNames(requests[1])).toContain("create_application");
+    expect(requests[1].body.system).toContain("Applications are turned on here");
+  });
+
+  it("sets up a template after approval, and never learns the passwords", async () => {
+    const { asked, item, told } = await use(sessions.owner, "create_application", { name: "Shop database", template: "mariadb", answers: { database: "shop" } });
+    expect(asked).toBe(true);
+    expect(item).toMatchObject({ state: "done", risk: "risky", title: "Set up Shop database (MariaDB)" });
+    const [app] = await ctx.applications.list();
+    await idle(app.id);
+    const stored = await ctx.applications.docker.secretValues(app.id);
+    expect(Object.keys(stored).sort()).toEqual(["DB_PASSWORD", "ROOT_PASSWORD"]);
+    expect(stored.DB_PASSWORD).toMatch(/^[A-Za-z0-9]{24}$/);
+
+    const status = await use(sessions.owner, "application_status", { application: "shop database" });
+    expect(status.asked).toBe(false);
+    expect(JSON.parse(status.told)).toMatchObject({ name: "Shop database", status: "running", settings: [{ env: { MARIADB_DATABASE: "shop", MARIADB_PASSWORD: "(stored value)" } }] });
+    for (const secret of Object.values(stored)) expect(JSON.stringify(requests) + told + status.told).not.toContain(secret);
+    expect(status.item.brief).toBe("running");
+  });
+
+  it("changes settings, and hides values that look private", async () => {
+    const [app] = await ctx.applications.list();
+    const change = await use(sessions.owner, "update_application_settings", { application: app.id, memoryMb: 2048, env: { TZ: "Europe/Zurich" }, generateSecrets: ["EXTRA_TOKEN"] });
+    expect(change.item).toMatchObject({ state: "done", title: "Change Shop database: TZ=Europe/Zurich, new value for EXTRA_TOKEN, memory 2048 MB" });
+    await idle(app.id);
+    const [service] = (await ctx.applications.docker.detail(app.id)).definition.services;
+    expect(service).toMatchObject({ memoryMb: 2048, env: { TZ: "Europe/Zurich", EXTRA_TOKEN: "${EXTRA_TOKEN}", MARIADB_DATABASE: "shop" } });
+    const refused = await use(sessions.owner, "update_application_settings", { application: app.id, env: { ROOT_PASSWORD: "hunter2" } });
+    expect(refused).toMatchObject({ asked: false, item: { state: "failed" } });
+    expect(refused.told).toContain("can't be set as plain text");
+  });
+
+  it("runs an image with its own ports, reachable from this computer only", async () => {
+    await use(sessions.owner, "create_application", { name: "Site", image: "demo/site:1" });
+    const site = (await ctx.applications.list()).find((a) => a.name === "Site")!;
+    await idle(site.id);
+    expect(site.ports).toMatchObject([{ container: 80, exposure: "local", host: expect.any(Number) }]);
+    expect(site.ports[0].host).toBeGreaterThan(1023);
+  });
+
+  it("starts, stops, backs up and reads logs with the user's permissions", async () => {
+    const [app] = await ctx.applications.list();
+    expect((await use(sessions.operator, "application_power", { application: app.name, action: "stop" })).item).toMatchObject({ risk: "risky", state: "done", brief: "stopped" });
+    expect((await use(sessions.operator, "application_power", { application: app.name, action: "start" })).item).toMatchObject({ risk: "change", state: "done" });
+    await idle(app.id);
+    expect((await use(sessions.operator, "create_application_backup", { application: app.name })).item).toMatchObject({ risk: "change", state: "done" });
+    await expect.poll(async () => (await ctx.applicationBackups.list(app.id)).map((b) => b.status), { timeout: 5000 }).toEqual(["completed"]);
+    expect((await use(sessions.viewer, "list_application_backups", { application: app.name })).item.brief).toBe("1 backup");
+    expect((await use(sessions.operator, "read_application_logs", { application: app.name })).item.state).toBe("done");
+    expect((await use(sessions.viewer, "show_application", { application: app.name })).item).toMatchObject({ state: "done", embed: { card: "application", applicationId: app.id } });
+    for (const [who, name, input] of [
+      [sessions.viewer, "application_power", { application: app.name, action: "stop" }],
+      [sessions.viewer, "read_application_logs", { application: app.name }],
+      [sessions.operator, "create_application", { name: "X", template: "redis" }],
+      [sessions.operator, "update_application_settings", { application: app.name, memoryMb: 64 }],
+    ] as const) {
+      const r = await use(who, name, input);
+      expect(r, name).toMatchObject({ asked: false, item: { state: "failed" } });
+      expect(r.told).toContain("permission");
+    }
+    expect(JSON.parse((await use(sessions.viewer, "application_status", { application: app.name })).told).settings).toBeUndefined();
+  });
+
+  it("adds the new area to older settings unless the owner had narrowed them", () => {
+    const { showThoughts: _new, ...older } = withAssistantDefaults(undefined);
+    const usual = older.toolGroups.filter((g) => g !== "applications");
+    expect(withAssistantDefaults({ ...older, toolGroups: usual })).toMatchObject({ showThoughts: true, toolGroups: [...usual, "applications"] });
+    expect(withAssistantDefaults({ ...older, toolGroups: ["servers"] }).toolGroups).toEqual(["servers"]);
+    expect(withAssistantDefaults({ ...older, toolGroups: usual, showThoughts: true }).toolGroups).toEqual(usual);
   });
 });
