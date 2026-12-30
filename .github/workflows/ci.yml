@@ -119,6 +119,17 @@ jobs:
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm build
       - run: pnpm test:e2e
+      - name: Every page on phones, Chromium
+        run: pnpm test:e2e
+        env:
+          E2E_MOBILE: 1
+      # What iPhones use. One architecture is enough: it is about layout.
+      - name: Every page on phones, WebKit
+        if: matrix.os == 'ubuntu-latest'
+        run: pnpm exec playwright install --with-deps webkit && pnpm test:e2e
+        env:
+          E2E_MOBILE: 1
+          E2E_BROWSER: webkit
       - name: An application backup moves a real Paper server to a fresh data directory
         run: bash scripts/real-tests/run.sh 19700 "$RUNNER_TEMP/migration-a" app-migration.mjs "$RUNNER_TEMP/migration-a"
       - if: failure()

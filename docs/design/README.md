@@ -87,6 +87,15 @@ Buttons: brand button 7.6 (light, white text) / 7.3 (dark, dark text). Any new p
 - Console output has 16 px inner spacing, including above the first line; live-connection and severity colours use shared status tokens.
 - Compact activity feeds stay within the neighbouring content column on desktop, with an internal keyboard-accessible scroll region. On mobile they cap at 320 px. Events arrive newest first and server events refresh the overview immediately; the full activity page remains paginated.
 
+### Phones
+
+The dashboard must work from 320 px on, with a finger. The shared parts do most of it; `E2E_MOBILE=1 pnpm test:e2e` (also with `E2E_BROWSER=webkit`) opens every page and fails on what doesn't fit.
+
+- Width: `globals.css` bounds implicit grid columns; write `minmax(0,1fr)`, never a bare `1fr`, in `grid-cols-[…]`, and give flex children with text `min-w-0`. Break prose with `[overflow-wrap:anywhere]`; `break-all` is for addresses and hashes.
+- More tabs or options than fit: `cp-swipe` (built into `TabsList` and `SegmentedControl`). For a row of links add `useCurrentInRow`, so the current one stays in sight.
+- Tables: `cp-table` turns rows into a compact list below 640 px. Give cells that need it a `data-label`, and the cell with the menu `cp-row-actions`.
+- Touch: `pointer-coarse:` makes controls larger, at least 32 px high, without changing the density for a mouse. Fields get 16 px text there, or iOS zooms in. Nothing may appear on hover only.
+
 ## The mark
 
 An isometric block with a console prompt, from the brand package. Its colours are its own and don't follow the tokens, except the top face: `#C6CBC5` on light surfaces, `#E6E8E3` on dark ones. Never colour the top face green, never distort or decorate it. The isometric Minecraft scenes on the website are the world, not the mark; their grass stays grass-block green.

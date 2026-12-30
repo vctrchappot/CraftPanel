@@ -6,6 +6,28 @@ import { cn } from "./cn";
 /** What marks the selected item inside a switch: Radix tabs (`data-state`) or our own buttons (`aria-pressed`, `aria-checked`, `aria-selected`). */
 const ACTIVE = '[data-state="active"], [aria-pressed="true"], [aria-checked="true"], [aria-selected="true"]';
 
+/** Swipes a row that is wider than the screen so that the given item is in sight. Never scrolls the page itself. */
+export function revealInRow(row: HTMLElement, item: HTMLElement) {
+  if (row.scrollWidth > row.clientWidth + 1) row.scrollLeft = item.offsetLeft - (row.clientWidth - item.offsetWidth) / 2;
+}
+
+/** Keeps the current link (`aria-current`) of a swiped row in sight, also after a reload in the middle of it. */
+export function useCurrentInRow<T extends HTMLElement>(current: string) {
+  const ref = React.useRef<T>(null);
+  React.useEffect(() => {
+    const row = ref.current;
+    if (!row) return;
+    // Observing also reports the first size, and the new one after a phone was turned.
+    const size = new ResizeObserver(() => {
+      const item = row.querySelector<HTMLElement>("[aria-current]");
+      if (item) revealInRow(row, item);
+    });
+    size.observe(row);
+    return () => size.disconnect();
+  }, [current]);
+  return ref;
+}
+
 /**
  * The highlight of a switch that glides to the newly selected item instead of jumping.
  *
@@ -22,6 +44,8 @@ export function SlidingIndicator({ className }: { className?: string }) {
     const host = el?.parentElement;
     if (!el || !host) return;
 
+    let shown: HTMLElement | null = null;
+    let width = 0;
     const place = () => {
       const active = host.querySelector<HTMLElement>(ACTIVE);
       el.style.opacity = active ? "" : "0";
@@ -29,6 +53,9 @@ export function SlidingIndicator({ className }: { className?: string }) {
       el.style.width = `${active.offsetWidth}px`;
       el.style.height = `${active.offsetHeight}px`;
       el.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+      if (active !== shown || host.clientWidth !== width) revealInRow(host, active);
+      shown = active;
+      width = host.clientWidth;
     };
 
     const resize = new ResizeObserver(() => place());
@@ -98,7 +125,7 @@ export function SegmentedControl<T extends string | number>({
 } & Omit<React.HTMLAttributes<HTMLDivElement>, "onChange" | "children"> &
   ({ "aria-label": string } | { "aria-labelledby": string })) {
   return (
-    <div role="group" className={cn("relative inline-flex rounded-md border border-border bg-surface p-0.5", className)} {...props}>
+    <div role="group" className={cn("cp-swipe relative inline-flex max-w-full rounded-md border border-border bg-surface p-0.5", className)} {...props}>
       <SlidingIndicator className={indicatorClassName} />
       {options.map((o) => (
         <button
@@ -109,7 +136,7 @@ export function SegmentedControl<T extends string | number>({
           onClick={() => onValueChange(o.value)}
           className={cn(
             switchItemClass,
-            "whitespace-nowrap rounded px-3 py-1.5 text-xs aria-pressed:font-medium aria-pressed:text-foreground text-muted-foreground hover:text-foreground",
+            "shrink-0 whitespace-nowrap rounded px-3 py-1.5 text-xs pointer-coarse:py-2.5 aria-pressed:font-medium aria-pressed:text-foreground text-muted-foreground hover:text-foreground",
             itemClassName,
           )}
         >

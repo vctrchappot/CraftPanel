@@ -99,7 +99,7 @@ export function ConsoleLines({
           <div
             key={l.seq}
             className={cn(
-              "whitespace-pre-wrap break-all",
+              "whitespace-pre-wrap [overflow-wrap:anywhere]",
               LEVEL_CLASS[l.level],
               l.stream === "command" && "text-brand",
               l.stream === "system" && "text-console-muted",
@@ -114,7 +114,7 @@ export function ConsoleLines({
         <button
           type="button"
           onClick={() => onAutoScrollChange(true)}
-          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md border border-console-foreground/20 bg-console px-3 py-1 text-xs text-console-foreground shadow-lg outline-none transition-colors hover:border-console-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
+          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-md border border-console-foreground/20 bg-console px-3 py-1 text-xs pointer-coarse:py-2.5 text-console-foreground shadow-lg outline-none transition-colors hover:border-console-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ArrowDownToLine className="size-3.5" />
           Jump to latest
@@ -264,7 +264,7 @@ export function ConsoleTab({ server: s, stream }: { server: ServerDetail; stream
             }}
             disabled={!running || !canCommand || conn !== "open"}
             placeholder={!canCommand ? "You have read-only access" : running ? "Type a Minecraft command (e.g. list, say Hello, time set day)" : "Start the server to send commands"}
-            className="h-8 flex-1 bg-transparent font-mono text-[13px] text-console-foreground outline-none placeholder:text-console-muted disabled:cursor-not-allowed"
+            className="h-8 min-w-0 flex-1 bg-transparent pointer-coarse:h-10 font-mono text-[13px] text-console-foreground outline-none placeholder:text-console-muted disabled:cursor-not-allowed"
             aria-label="Minecraft command"
             autoComplete="off"
             spellCheck={false}

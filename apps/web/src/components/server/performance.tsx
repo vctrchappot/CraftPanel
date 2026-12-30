@@ -470,7 +470,7 @@ function MemoryAndJvm({ server: s, fit }: { server: ServerDetail; fit: HostFit }
             ? `This machine can spare about ${gb(fit.availableMemoryMb)} for this server; more risks swapping or the system stopping Java.`
             : `About ${gb(fit.availableMemoryMb)} can be spared here. ${gb(fit.suggestedMemoryMb)} is suggested for this setup.`}
           {canEdit && Math.abs(memoryMb - fit.suggestedMemoryMb) >= 512 && (
-            <button type="button" className="ml-1.5 font-medium text-foreground underline underline-offset-2" onClick={() => setMemoryMb(fit.suggestedMemoryMb)}>
+            <button type="button" className="relative ml-1.5 font-medium text-foreground after:absolute after:-inset-2.5 after:content-[''] underline underline-offset-2" onClick={() => setMemoryMb(fit.suggestedMemoryMb)}>
               Use {gb(fit.suggestedMemoryMb)}
             </button>
           )}

@@ -511,7 +511,7 @@ function Answer({ text, writing }: { text: string; writing: boolean }) {
             setTimeout(() => setCopied(false), 1500);
           } catch {}
         }}
-        className="absolute -top-1 right-0 flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 shadow-xs transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/answer:opacity-100"
+        className="absolute -top-1 right-0 flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 shadow-xs transition-opacity hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100 group-hover/answer:opacity-100"
       >
         {copied ? <Check className="size-3" /> : <Copy className="size-3" />} {copied ? "Copied" : "Copy"}
       </button>}
@@ -602,7 +602,7 @@ function Details({ item }: { item: ToolItem }) {
   return (
     <div className="mb-1 mt-1 space-y-2 rounded-md border border-border bg-surface px-2.5 py-2 text-[11px]">
       {entries.length > 0 && (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5">
           {entries.map(([k, v]) => (
             <React.Fragment key={k}>
               <dt className="text-muted-foreground">{k}</dt>

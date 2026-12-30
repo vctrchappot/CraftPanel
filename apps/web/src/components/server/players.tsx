@@ -143,7 +143,7 @@ function PlayersList({ server: s }: { server: ServerDetail }) {
         <TabsContent value="history">
           <Panel className="overflow-x-auto">
             {d.history.length ? (
-              <table className="w-full min-w-[520px] text-[13px]">
+              <table className="cp-table w-full min-w-[520px] text-[13px]">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th className="px-4 py-2 font-medium">Player</th>
@@ -160,8 +160,8 @@ function PlayersList({ server: s }: { server: ServerDetail }) {
                           {h.name}
                         </Link>
                       </td>
-                      <td className="px-4 py-2 text-muted-foreground">{formatDateTime(h.joinedAt)}</td>
-                      <td className="px-4 py-2 text-muted-foreground">{h.leftAt ? formatDateTime(h.leftAt) : "online"}</td>
+                      <td data-label="Joined" className="px-4 py-2 text-muted-foreground">{formatDateTime(h.joinedAt)}</td>
+                      <td data-label="Left" className="px-4 py-2 text-muted-foreground">{h.leftAt ? formatDateTime(h.leftAt) : "online"}</td>
                       <td className="px-4 py-2 font-mono text-xs text-muted-foreground">{h.ip ?? "—"}</td>
                     </tr>
                   ))}

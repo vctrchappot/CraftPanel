@@ -61,7 +61,7 @@ function List() {
         <EmptyState icon={<AppWindow />} title="No applications yet" description="Start with a database for your plugins, or bring any program as a container image." action={create} />
       ) : (
         <Panel className="overflow-x-auto">
-          <table className="w-full min-w-[560px] text-[13px]">
+          <table className="cp-table w-full min-w-[560px] text-[13px]">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Name</th>
@@ -94,7 +94,7 @@ function List() {
                       </span>
                     </td>
                     {hosts.length > 0 && <td className="px-4 py-3 text-muted-foreground">{a.host ? <>{a.host.name}{a.host.node && <span className="block text-xs">{a.host.node}</span>}</> : "This computer"}</td>}
-                    <td className="px-4 py-3 font-mono tabular-nums">{ports.join(", ") || "—"}</td>
+                    <td data-label="Port" className="px-4 py-3 font-mono tabular-nums">{ports.join(", ") || "—"}</td>
                     <td className="px-4 py-3 text-muted-foreground">{reach ?? "—"}</td>
                   </tr>
                 );

@@ -1,5 +1,10 @@
 # Implementation status
 
+## The dashboard on phones (2026-12-30)
+
+- ✅ `E2E_MOBILE=1 pnpm test:e2e` in Chromium and WebKit (what iPhones use), with a running Paper server and an application behind it: every page, tab, menu, dialog and wizard step at 320×568, 390×844 and 844×390 with touch. Nothing sticks out of the screen, is cut off or covered, no field is small enough to make iOS zoom, no control is lower than 32 px. The same check found 568 problems in 1.5.0's pages. Screenshots looked at by hand.
+- 🟡 Not on a physical phone; not checked: the assistant's panel, the live map and a player's profile.
+
 ## Applications on a connected platform (2026-12-30)
 
 An application runs on this computer or on a platform behind one provider interface, starting with Orbit; design in [architecture/applications.md](architecture/applications.md#12-connected-platforms). Not released yet.
@@ -343,7 +348,7 @@ Linux run (WSL 2): `deploy/install-linux.sh` + systemd service, update by re-run
 - Inbound reachability from the internet cannot be tested without a third-party service; the UI says so.
 - Plugin sources are Modrinth and Hangar (Paper/Purpur); SpigotMC and CurseForge are not integrated (upload jars by hand).
 - Fabric: client-only mods are not filtered beyond Modrinth's `server_side` flag.
-- UI is English-only; mobile layouts are responsive by design but were only checked at desktop width.
+- UI is English-only.
 
 ## Planned
 

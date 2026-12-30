@@ -264,7 +264,7 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                 </p>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-[13px]">
+                <table className="cp-table w-full text-left text-[13px]">
                   <thead className="border-b border-border text-xs text-muted-foreground">
                     <tr>
                       <th className="px-4 py-2.5 font-medium">Server</th>
@@ -292,13 +292,13 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                         <td className="px-3 py-2.5">
                           <StatusBadge status={srv.status} />
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">
+                        <td data-label="Players" className="px-3 py-2.5 text-right tabular-nums text-muted-foreground">
                           {srv.status === "running" ? `${srv.playersOnline}/${srv.maxPlayers}` : "—"}
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
+                        <td data-label="CPU" className="px-3 py-2.5 text-right tabular-nums">
                           {srv.cpuPercent !== null ? pct(srv.cpuPercent) : "—"}
                         </td>
-                        <td className="px-3 py-2.5 text-right tabular-nums">
+                        <td data-label="Memory" className="px-3 py-2.5 text-right tabular-nums">
                           {srv.memoryBytes !== null ? (
                             <>
                               {mem(srv.memoryBytes)} <span className="text-muted-foreground">/ {(srv.memoryMb / 1024).toFixed(1)} GB</span>
@@ -307,7 +307,7 @@ export function HostMonitoringSection({ system }: { system?: SystemInfo }) {
                             <span className="text-muted-foreground">{(srv.memoryMb / 1024).toFixed(1)} GB</span>
                           )}
                         </td>
-                        <td className="px-4 py-2.5 text-right tabular-nums">
+                        <td data-label="TPS" className="px-4 py-2.5 text-right tabular-nums">
                           {srv.tps !== null ? (
                             <span className={srv.tps < 18 ? "text-warning" : undefined}>{srv.tps.toFixed(1)}</span>
                           ) : (

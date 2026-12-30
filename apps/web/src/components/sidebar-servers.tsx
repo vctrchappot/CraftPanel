@@ -12,7 +12,7 @@ import { ServerIcon } from "./server-icon";
 import { StatusDot, statusLabel } from "./status";
 
 const iconButton =
-  "flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none [&_svg]:size-3.5";
+  "flex size-6 items-center pointer-coarse:size-8 justify-center rounded text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none [&_svg]:size-3.5";
 
 /** One line under the name: what the server is doing right now, in words. */
 function subline(s: ServerSummary): { text: string; warn?: boolean } {
@@ -43,7 +43,7 @@ export function SidebarServer({ server: s, active }: { server: ServerSummary; ac
       <Link
         href={`/server/?id=${s.id}`}
         aria-current={active ? "page" : undefined}
-        className="flex h-11 items-center gap-2.5 rounded-md pl-2 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex h-11 items-center gap-2.5 rounded-md pl-2 pr-2 pointer-coarse:h-12 pointer-coarse:pr-20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span className="relative shrink-0">
           <ServerIcon server={s} size={26} className="rounded" />

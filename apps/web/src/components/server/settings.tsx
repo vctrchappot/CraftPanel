@@ -105,13 +105,13 @@ function PropertiesEditor({ server: s }: { server: ServerDetail }) {
   };
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[180px_1fr]">
+    <div className="grid gap-8 lg:grid-cols-[180px_minmax(0,1fr)]">
       <div className="space-y-3">
         <div className="relative">
           <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Search…" className="h-8 pl-8 text-[13px]" aria-label="Search settings" />
         </div>
-        <nav className="flex gap-1 overflow-x-auto lg:flex-col">
+        <nav className="cp-swipe flex gap-1 lg:flex-col">
           {/* View distance and the other performance settings live on the Performance tab, next to what they affect. */}
           {catalog.data.groups
             .filter((g) => g.id !== "performance")
@@ -119,12 +119,12 @@ function PropertiesEditor({ server: s }: { server: ServerDetail }) {
               <button
                 key={g.id}
                 onClick={() => (setGroup(g.id), setFilter(""))}
-                className={cn("whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors", !filter && group === g.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}
+                className={cn("shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-left pointer-coarse:py-2.5 text-[13px] transition-colors", !filter && group === g.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}
               >
                 {g.label}
               </button>
             ))}
-          <Link href={`/server/?id=${s.id}&tab=performance`} className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
+          <Link href={`/server/?id=${s.id}&tab=performance`} className="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1.5 text-left pointer-coarse:py-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
             Performance →
           </Link>
         </nav>
@@ -167,7 +167,7 @@ export function SettingRow({ def, value, present, error, disabled, onChange }: {
   const id = `prop-${def.key}`;
   const t = def.type;
   return (
-    <div className="grid gap-3 px-4 py-4 sm:grid-cols-[1fr_240px] sm:items-center">
+    <div className="grid gap-3 px-4 py-4 sm:grid-cols-[minmax(0,1fr)_240px] sm:items-center">
       <div className="space-y-0.5">
         <label htmlFor={id} className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
           {def.label}
