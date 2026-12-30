@@ -192,8 +192,8 @@ export function AssistantSettingsSection() {
         />
         <p className="text-xs text-muted-foreground">
           {f.approval === "always"
-            ? "Every start, restart, backup, setting or player change waits for approval."
-            : "Starting, restarting, backups, whitelisting and settings run at once. Stopping, console commands, bans, operators, plugin installs, file writes and command schedules still ask."}
+            ? "Every start, restart, backup, setting, player or application change waits for approval."
+            : "Starting, restarting, backups, whitelisting and settings run at once. Stopping, console commands, bans, operators, plugin installs, file writes, command schedules, new applications and their updates still ask."}
         </p>
       </Section>
 
@@ -220,6 +220,16 @@ export function AssistantSettingsSection() {
         )}
       </Section>
 
+      <Section title="Transparency">
+        <Panel className="flex items-center justify-between gap-4 px-4 py-3 text-[13px]">
+          <div>
+            <p className="font-medium">Show thoughts</p>
+            <p className="text-xs text-muted-foreground">What the model tells about its thinking, folded away above the answer. Not every model does. Steps are always shown. Claude 4.6 to 4.8 only think with this on, which costs a little more.</p>
+          </div>
+          <Switch checked={f.showThoughts} onCheckedChange={(on) => set({ showThoughts: on })} aria-label="Show thoughts" />
+        </Panel>
+      </Section>
+
       <Section title="Access and limits">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Who can use it" htmlFor="ai-role" help="This role or higher, on at least one server.">
@@ -241,7 +251,7 @@ export function AssistantSettingsSection() {
       </Section>
 
       <Callout variant="info" title="Privacy">
-        What users ask, plus the console lines, player names and settings the assistant reads, go to the provider. Conversations are kept in memory on this computer only and are gone after a restart. Every change appears in the audit log as “user (AI assistant)”.
+        What users ask, plus the console lines, application logs, player names and settings the assistant reads, go to the provider. Stored passwords of applications never do. Conversations are kept in memory on this computer only and are gone after a restart. Every change appears in the audit log as “user (AI assistant)”.
       </Callout>
 
       <Button onClick={() => save.mutate(f)} loading={save.isPending} disabled={!dirty}>

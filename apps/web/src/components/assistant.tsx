@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDown,
+  Brain,
   Check,
   ChevronDown,
   CircleSlash,
@@ -25,15 +26,16 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge, Button, cn, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Textarea } from "@craftpanel/ui";
-import type { AssistantConversationView, AssistantItem, AssistantStatus } from "@craftpanel/shared";
+import { applyAssistantEvent, type AssistantConversationView, type AssistantItem, type AssistantStatus } from "@craftpanel/shared";
 import { api, errorMessage } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
-import { useServers } from "@/lib/queries";
+import { useApplicationsOn, useServers } from "@/lib/queries";
 import { useRealtimeEvent } from "@/lib/realtime";
 import { AssistantEmbed } from "./assistant-embeds";
 import { Markdown } from "./markdown";
 
 type ToolItem = Extract<AssistantItem, { kind: "tool" }>;
+type ThoughtItem = Extract<AssistantItem, { kind: "thought" }>;
 const STORAGE_KEY = "craftpanel.assistant.conversation";
 const WIDE_KEY = "craftpanel.assistant.wide";
 
@@ -127,16 +129,30 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
     } catch {}
   };
 
+  // Events may arrive before the answer to a request that was sent earlier: the later state wins.
+  const newest = (v: AssistantConversationView) => {
+    const known = qc.getQueryData<AssistantConversationView>(["assistant-conversation", v.id]);
+    return known && known.seq > v.seq ? known : v;
+  };
+  /** Events of conversations this panel hasn't loaded yet. */
+  const early = React.useRef(new Map<string, number>());
+
   const conversation = useQuery({
     queryKey: ["assistant-conversation", conversationId],
-    queryFn: () => api.get<AssistantConversationView>(`/api/assistant/conversations/${conversationId}`),
+    queryFn: async () => newest(await api.get<AssistantConversationView>(`/api/assistant/conversations/${conversationId}`)),
     enabled: !!conversationId && open,
     retry: false,
     // Changes arrive over the WebSocket as they happen; polling only covers a dropped connection.
     refetchInterval: (q) => (q.state.data?.status === "running" ? 2500 : false),
   });
   useRealtimeEvent((msg) => {
-    if (msg.type === "assistant") qc.setQueryData(["assistant-conversation", msg.conversation.id], msg.conversation);
+    if (msg.type !== "assistant") return;
+    const key = ["assistant-conversation", msg.event.id];
+    const known = qc.getQueryData<AssistantConversationView>(key);
+    if (!known) return void early.current.set(msg.event.id, msg.event.seq);
+    const next = applyAssistantEvent(known, msg.event);
+    if (next) qc.setQueryData(key, next);
+    else void qc.invalidateQueries({ queryKey: key });
   });
   // A conversation the panel no longer has (restart, expired): start fresh.
   React.useEffect(() => {
@@ -166,7 +182,11 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
   const running = data?.status === "running";
   const busy = sending !== null || running;
 
-  const setData = (v: AssistantConversationView) => qc.setQueryData(["assistant-conversation", v.id], v);
+  const setData = (v: AssistantConversationView) => {
+    qc.setQueryData(["assistant-conversation", v.id], newest(v));
+    if ((early.current.get(v.id) ?? 0) > v.seq) void qc.invalidateQueries({ queryKey: ["assistant-conversation", v.id] });
+    early.current.delete(v.id);
+  };
 
   async function send(text: string) {
     const message = text.trim();
@@ -221,15 +241,28 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
   const scroller = React.useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = React.useState(true);
   const toBottom = (behavior: ScrollBehavior = "smooth") => scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior });
-  const itemCount = data?.items.length ?? 0;
   const lastItem = data?.items.at(-1);
+  // Whatever makes the conversation longer (text, a step, something folding open) keeps its end in sight.
+  const content = React.useRef<HTMLDivElement>(null);
+  const follow = React.useRef(true);
+  const lastTop = React.useRef(0);
   React.useEffect(() => {
-    // While an answer is being written, jump instead of gliding: a smooth scroll per update would lag behind.
-    if (atBottom || sending) toBottom(lastItem?.kind === "assistant" && lastItem.streaming ? "instant" : "smooth");
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- scroll on new content, not on scroll position changes
-  }, [itemCount, data?.status, sending, lastItem && "state" in lastItem ? lastItem.state : null, lastItem?.kind === "assistant" ? lastItem.text.length : 0]);
+    if (!content.current) return;
+    const watch = new ResizeObserver(() => {
+      if (follow.current) toBottom("instant");
+    });
+    watch.observe(content.current);
+    return () => watch.disconnect();
+  }, []);
   React.useEffect(() => {
-    if (open) toBottom("instant");
+    if (sending === null) return;
+    follow.current = true;
+    toBottom("instant");
+  }, [sending]);
+  React.useEffect(() => {
+    if (!open) return;
+    follow.current = true;
+    toBottom("instant");
   }, [open, conversationId]);
 
   // Items already there when a conversation opens appear at once; later ones slide in.
@@ -240,7 +273,10 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
 
   const lastQuestion = [...(data?.items ?? [])].reverse().find((i) => i.kind === "user")?.text;
   const writing = lastItem?.kind === "assistant" && !!lastItem.streaming;
-  const activeTool = data?.items.findLast((i): i is ToolItem => i.kind === "tool" && i.state === "running");
+  const groups = groupItems(data?.items ?? []);
+  // The steps under way belong to the last group; without one yet, the wait gets a line of its own.
+  const working = running && !writing;
+  const live = working && groups.at(-1)?.kind === "steps";
   const waitingCount = data?.items.filter((i) => i.kind === "tool" && i.state === "waiting").length ?? 0;
   const pastConversations = history.data ?? [];
 
@@ -299,20 +335,25 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
           ref={scroller}
           onScroll={(e) => {
             const el = e.currentTarget;
-            setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 96);
+            const near = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+            setAtBottom(near);
+            // Only scrolling up lets go; content that grows doesn't.
+            if (el.scrollTop < lastTop.current - 2 && !near) follow.current = false;
+            else if (near) follow.current = true;
+            lastTop.current = el.scrollTop;
           }}
           className="scrollbar-thin h-full overflow-y-auto"
           aria-live="polite"
         >
-          <div className={cn("mx-auto space-y-4 px-4 py-5", wide && "max-w-[640px]")}>
+          <div ref={content} className={cn("mx-auto space-y-4 px-4 py-5", wide && "max-w-[640px]")}>
             {!data && !sending ? (
               <Welcome serverName={serverId ? serverName : null} approval={status.approval} onPick={(t) => void send(t)} />
             ) : (
               <>
-                {groupItems(data?.items ?? []).map((g) => (
+                {groups.map((g, i) => (
                   <div key={g.start} className={cn(fresh(g.start) && !(g.kind === "item" && g.item.kind === "user") && "duration-300 ease-out animate-in fade-in slide-in-from-bottom-2 motion-reduce:animate-none")}>
                     {g.kind === "steps" ? (
-                      <StepGroup items={g.items} />
+                      <Activity items={g.items} live={live && i === groups.length - 1} />
                     ) : (
                       <Item item={g.item} onDecide={decide} onRetry={lastQuestion && !busy ? () => void send(lastQuestion) : undefined} />
                     )}
@@ -325,14 +366,17 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
                 )}
               </>
             )}
-            {busy && data?.status !== "awaiting" && !writing && <Thinking label={activeTool ? activeTool.title : "Thinking…"} />}
+            {(sending !== null || (working && !live)) && <Thinking />}
           </div>
         </div>
         {!atBottom && (
           <button
             type="button"
-            onClick={() => toBottom()}
-            className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-surface px-3 py-1 text-xs shadow-md transition-colors duration-200 animate-in fade-in slide-in-from-bottom-1 hover:bg-muted motion-reduce:animate-none"
+            onClick={() => {
+              follow.current = true;
+              toBottom();
+            }}
+            className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-border bg-surface px-3 py-1 text-xs pointer-coarse:min-h-9 shadow-md transition-colors duration-200 animate-in fade-in slide-in-from-bottom-1 hover:bg-muted motion-reduce:animate-none"
           >
             <ArrowDown className="size-3.5" /> Latest
           </button>
@@ -377,7 +421,7 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
                   aria-pressed={scoped}
                   title={scoped ? "Questions are about this server. Click to ask about all servers." : "Questions are about all servers. Click to ask about this one."}
                   className={cn(
-                    "flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                    "flex min-w-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] pointer-coarse:min-h-9 transition-colors",
                     scoped ? "border-border bg-muted text-foreground" : "border-dashed border-border text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -407,17 +451,18 @@ function Panel({ status, open, wide, onToggleWide, onClose }: { status: Assistan
   );
 }
 
-type Group = ({ kind: "item"; item: AssistantItem } | { kind: "steps"; items: ToolItem[] }) & { start: number };
+type Group = ({ kind: "item"; item: AssistantItem } | { kind: "steps"; items: (ToolItem | ThoughtItem)[] }) & { start: number };
 
 /**
- * Runs of finished or running tool calls collapse into one "steps" row; waiting calls stay cards of their own,
- * and a shown live card is drawn as the card itself.
+ * Thoughts and tool calls in a row become one activity; calls that wait for the user stay cards of their own, and a
+ * shown live card is drawn as the card itself.
  */
 function groupItems(items: AssistantItem[]): Group[] {
   const out: Group[] = [];
   items.forEach((item, start) => {
     const last = out.at(-1);
-    if (item.kind === "tool" && item.state !== "waiting" && !(item.embed && item.state === "done")) {
+    if (item.kind === "assistant" && !item.text) return;
+    if (item.kind === "thought" || (item.kind === "tool" && item.state !== "waiting" && !(item.embed && item.state === "done"))) {
       if (last?.kind === "steps") last.items.push(item);
       else out.push({ kind: "steps", items: [item], start });
     } else out.push({ kind: "item", item, start });
@@ -425,31 +470,55 @@ function groupItems(items: AssistantItem[]): Group[] {
   return out;
 }
 
-function Thinking({ label }: { label: string }) {
+function Dots() {
   return (
-    <div className="flex items-center gap-2 text-[13px] text-muted-foreground duration-300 animate-in fade-in motion-reduce:animate-none">
-      <span className="cp-dots flex gap-1" aria-hidden>
-        <span className="size-1.5 rounded-full bg-muted-foreground" />
-        <span className="size-1.5 rounded-full bg-muted-foreground" />
-        <span className="size-1.5 rounded-full bg-muted-foreground" />
-      </span>
-      <span key={label} className="truncate duration-200 animate-in fade-in motion-reduce:animate-none">
-        {label}
-      </span>
+    <span className="cp-dots flex shrink-0 gap-1" aria-hidden>
+      <span className="size-1.5 rounded-full bg-muted-foreground" />
+      <span className="size-1.5 rounded-full bg-muted-foreground" />
+      <span className="size-1.5 rounded-full bg-muted-foreground" />
+    </span>
+  );
+}
+
+function Thinking() {
+  return (
+    <div className="flex items-center gap-2 py-1 text-[13px] text-muted-foreground duration-300 animate-in fade-in motion-reduce:animate-none">
+      <Dots />
+      Thinking…
+      <Elapsed />
     </div>
   );
 }
 
+function seconds(ms: number): string {
+  if (ms < 950) return `${Math.max(0.1, ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+/** Counts from the moment it appears; the clock of the server may differ from the one here. */
+function Elapsed({ className }: { className?: string }) {
+  const [since] = React.useState(() => Date.now());
+  const [now, setNow] = React.useState(since);
+  React.useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  // A step that takes no time needs no clock.
+  return now - since < 1500 ? null : <span className={cn("shrink-0 text-[11px] tabular-nums text-muted-foreground", className)}>{seconds(now - since)}</span>;
+}
+
 function Welcome({ serverName, approval, onPick }: { serverName: string | null; approval: AssistantStatus["approval"]; onPick: (text: string) => void }) {
+  const applications = useApplicationsOn();
   const suggestions = serverName
     ? ["Why is this server lagging?", "Who is online, and who joined today?", "Back up this server", "Restart it every night at 4 am with a 60 second warning", "Which plugins are installed, and is one outdated?"]
-    : ["Give me an overview of my servers", "Which server uses the most memory?", "Are any servers stopped that should run?"];
+    : ["Give me an overview of my servers", "Which server uses the most memory?", "Are any servers stopped that should run?", ...(applications ? ["How are my applications doing?"] : [])];
   return (
     <div className="space-y-5 pt-1">
       <div className="space-y-1.5">
         <p className="text-base font-medium">{serverName ? <>What should I do with {serverName}?</> : "What should I do?"}</p>
         <p className="text-[13px] leading-relaxed text-muted-foreground">
-          I check status, performance and the console, and manage players, backups, plugins, settings and schedules, with your permissions.{" "}
+          I check status, performance and the console, and manage players, backups, plugins, settings, schedules and applications, with your permissions.{" "}
           {approval === "always" ? "Every change waits for your approval." : "Risky changes wait for your approval."} Answers can be wrong, so read a change before you approve it.
         </p>
       </div>
@@ -480,6 +549,7 @@ function UserBubble({ text, pending }: { text: string; pending?: boolean }) {
 
 function Item({ item, onDecide, onRetry }: { item: AssistantItem; onDecide: (item: ToolItem, approve: boolean) => void; onRetry?: () => void }) {
   if (item.kind === "user") return <UserBubble text={item.text} />;
+  if (item.kind === "thought") return null;
   if (item.kind === "assistant") return <Answer text={item.text} writing={!!item.streaming} />;
   if (item.kind === "tool" && item.embed && item.state === "done") return <AssistantEmbed embed={item.embed} />;
   if (item.kind === "error")
@@ -501,20 +571,22 @@ function Answer({ text, writing }: { text: string; writing: boolean }) {
   const [copied, setCopied] = React.useState(false);
   return (
     <div className="group/answer relative text-[13px] leading-relaxed">
-      <Markdown text={text} className={cn(writing && "cp-writing")} />
-      {!writing && <button
-        type="button"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(text);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          } catch {}
-        }}
-        className="absolute -top-1 right-0 flex items-center gap-1 rounded-md border border-border bg-surface px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 shadow-xs transition-opacity hover:text-foreground focus-visible:opacity-100 pointer-coarse:opacity-100 group-hover/answer:opacity-100"
-      >
-        {copied ? <Check className="size-3" /> : <Copy className="size-3" />} {copied ? "Copied" : "Copy"}
-      </button>}
+      <Markdown text={text} writing={writing} />
+      {!writing && (
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1500);
+            } catch {}
+          }}
+          className="-ml-1.5 mt-1 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 pointer-coarse:min-h-9 pointer-coarse:opacity-100 group-hover/answer:opacity-100"
+        >
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />} {copied ? "Copied" : "Copy answer"}
+        </button>
+      )}
     </div>
   );
 }
@@ -527,58 +599,101 @@ const STATE_ICON = {
   rejected: <CircleSlash className="size-3.5 shrink-0 text-muted-foreground" />,
 } as const;
 
-/** What the assistant did, folded into one line: "Checked 3 things", with each step and its details on demand. */
-function StepGroup({ items }: { items: ToolItem[] }) {
-  const [open, setOpen] = React.useState(false);
-  const running = items.find((i) => i.state === "running");
-  const failed = items.filter((i) => i.state === "failed").length;
-  const declined = items.filter((i) => i.state === "rejected").length;
-  const changed = items.filter((i) => i.risk !== "read" && i.state === "done").length;
-  const checked = items.length - changed - declined;
+/**
+ * What the assistant thinks and does. Open while it is at it, one line once it is done ("Thought for 6 s, checked 2
+ * things"), unless the reader decided otherwise. What failed stays readable either way.
+ */
+function Activity({ items, live }: { items: (ToolItem | ThoughtItem)[]; live: boolean }) {
+  const [choice, setChoice] = React.useState<boolean | null>(null);
+  React.useEffect(() => setChoice(null), [live]);
+  const open = choice ?? live;
+  const tools = items.filter((i): i is ToolItem => i.kind === "tool");
+  const running = tools.find((i) => i.state === "running");
+  const failed = tools.filter((i) => i.state === "failed");
+  const declined = tools.filter((i) => i.state === "rejected").length;
+  const changed = tools.filter((i) => i.risk !== "read" && i.state === "done").length;
+  const checked = tools.length - changed - declined - failed.length;
+  const thought = items.reduce((sum, i) => sum + (i.kind === "thought" ? (i.ms ?? 0) : 0), 0);
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  // A single step reads better as itself than as "1 step".
-  const summary = running
-    ? running.title
-    : items.length === 1
-      ? items[0].title
-      : [changed && `made ${plural(changed, "change")}`, checked && `checked ${plural(checked, "thing")}`, declined && `${declined} declined`]
-          .filter(Boolean)
-          .join(", ")
-          .replace(/^./, (c) => c.toUpperCase());
+  const label = live
+    ? (running?.title ?? "Thinking…")
+    : [
+        items.some((i) => i.kind === "thought") && (thought < 950 ? "thought briefly" : `thought for ${seconds(thought)}`),
+        // A single step reads better as itself than as "1 thing".
+        ...(tools.length === 1
+          ? [tools[0].title]
+          : [changed && `made ${plural(changed, "change")}`, checked && `checked ${plural(checked, "thing")}`, failed.length && `${failed.length} failed`, declined && `${declined} declined`]),
+      ]
+        .filter(Boolean)
+        .join(tools.length === 1 ? " · " : ", ")
+        .replace(/^./, (c) => c.toUpperCase());
+  const onlyDeclined = declined > 0 && declined === tools.length;
   return (
-    <div className="text-[13px]">
+    <div className="text-[13px]" aria-live="off">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setChoice(!open)}
         aria-expanded={open}
-        className="flex w-full items-center gap-2 rounded-md py-1 text-left text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex w-full items-center gap-2 rounded-md py-1 text-left text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-10"
       >
-        {running ? STATE_ICON.running : failed ? STATE_ICON.failed : declined && items.length === 1 ? STATE_ICON.rejected : STATE_ICON.done}
-        <span className={cn("min-w-0 truncate", items.length === 1 && items[0].state === "rejected" && "line-through")}>{summary}</span>
-        {failed > 0 && items.length > 1 && <Badge variant="danger">{failed} failed</Badge>}
-        <ChevronDown className={cn("size-3.5 shrink-0 transition-transform duration-200", open && "rotate-180")} />
+        {live ? running ? STATE_ICON.running : <Dots /> : failed.length ? STATE_ICON.failed : onlyDeclined ? STATE_ICON.rejected : tools.length ? STATE_ICON.done : <Brain className="size-3.5 shrink-0" />}
+        <span className="min-w-0 truncate">{label}</span>
+        {live && <Elapsed key={running?.id ?? items.length} />}
+        <ChevronDown className={cn("ml-auto size-3.5 shrink-0 transition-transform duration-200", open && "rotate-180")} />
       </button>
-      {!open && items.length === 1 && items[0].state === "failed" && items[0].result && <p className="pl-5.5 text-xs text-destructive">{items[0].result}</p>}
+      {!open && failed.map((t) => <p key={t.id} className="break-words pl-5.5 text-xs text-destructive">{failed.length > 1 ? `${t.title}: ` : ""}{t.result}</p>)}
       <Collapse open={open}>
-        <ol className="mt-1 space-y-1 border-l border-border pl-3">
-          {items.map((t) => (
-            <Step key={t.id} item={t} defaultOpen={items.length === 1} />
-          ))}
+        <ol className="mb-1 ml-1.5 mt-0.5 space-y-0.5 border-l border-border pl-3.5">
+          {items.map((t, i) => (t.kind === "thought" ? <Thought key={i} item={t} latest={live && i === items.length - 1} /> : <Step key={t.id} item={t} />))}
         </ol>
       </Collapse>
     </div>
   );
 }
 
-function Step({ item, defaultOpen }: { item: ToolItem; defaultOpen: boolean }) {
-  const [open, setOpen] = React.useState(defaultOpen);
+const ROW = "flex w-full items-center gap-2 rounded-md py-0.5 text-left text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-9";
+const TIME = "ml-auto shrink-0 text-[11px] tabular-nums text-muted-foreground";
+
+/** What the model said about its thinking; readable while it is the latest step, a line afterwards. */
+function Thought({ item, latest }: { item: ThoughtItem; latest: boolean }) {
+  const [choice, setChoice] = React.useState<boolean | null>(null);
+  // Many models only tell how long they thought.
+  if (!item.text)
+    return (
+      <li className={cn(ROW, "text-muted-foreground")}>
+        <Brain className="size-3.5 shrink-0" />
+        {item.streaming ? "Thinking…" : "Thought"}
+        {item.ms !== undefined && <span className={TIME}>{seconds(item.ms)}</span>}
+      </li>
+    );
+  const open = choice ?? latest;
+  const first = item.text.trim().split("\n")[0].replace(/[*_#`]/g, "");
+  return (
+    <li className="text-muted-foreground">
+      <button type="button" onClick={() => setChoice(!open)} aria-expanded={open} className={cn(ROW, "hover:text-foreground")}>
+        <Brain className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">{open ? (item.streaming ? "Thinking…" : "Thought") : first}</span>
+        {item.ms !== undefined && <span className={TIME}>{seconds(item.ms)}</span>}
+        <ChevronDown className={cn("size-3 shrink-0 transition-transform duration-200", item.ms === undefined && "ml-auto", open && "rotate-180")} />
+      </button>
+      <Collapse open={open}>
+        <Markdown text={item.text} writing={item.streaming} className="pb-1.5 pl-5.5 text-[12px] leading-relaxed" />
+      </Collapse>
+    </li>
+  );
+}
+
+function Step({ item }: { item: ToolItem }) {
+  const [open, setOpen] = React.useState(false);
   return (
     <li>
-      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full items-center gap-2 py-0.5 text-left text-[12px] hover:text-foreground">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={cn(ROW, "hover:text-foreground")}>
         {STATE_ICON[item.state]}
-        <span className={cn("min-w-0 flex-1 truncate", item.state === "rejected" && "text-muted-foreground line-through")}>{item.title}</span>
-        <span className="font-mono text-[10px] text-muted-foreground">{item.name}</span>
+        <span className={cn("min-w-0 truncate", item.state === "rejected" && "text-muted-foreground line-through")}>{item.title}</span>
+        {item.state === "running" ? <Elapsed className="ml-auto" /> : <span className={TIME}>{[item.brief, item.ms !== undefined && seconds(item.ms)].filter(Boolean).join(" · ")}</span>}
+        <ChevronDown className={cn("size-3 shrink-0 text-muted-foreground transition-transform duration-200", open && "rotate-180")} />
       </button>
+      {!open && item.state === "failed" && item.result && <p className="break-words pl-5.5 text-xs text-destructive">{item.result}</p>}
       <Collapse open={open}>
         <Details item={item} />
       </Collapse>
