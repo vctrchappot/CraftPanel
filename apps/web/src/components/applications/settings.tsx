@@ -153,7 +153,7 @@ function OtherValues({ application: a }: { application: ApplicationDetail }) {
 
 /** Images that a platform still has; the data stays as it is. */
 function Versions({ application: a }: { application: ApplicationDetail }) {
-  const q = useQuery({ queryKey: ["application-versions", a.id, a.revision?.number, a.status], queryFn: () => api.get<HostVersionInfo[]>(`/api/applications/${a.id}/versions`) });
+  const q = useQuery({ queryKey: ["application-versions", a.id, a.revision?.number, a.status], queryFn: () => api.get<HostVersionInfo[]>(`/api/applications/${a.id}/versions`), staleTime: 0 });
   const [to, setTo] = React.useState<HostVersionInfo | null>(null);
   const back = useAction((version: string) => api.post(`/api/applications/${a.id}/rollback`, { version }), { success: "Going back…", invalidate: keys(a.id) });
   if (!q.data?.length) return null;
@@ -181,7 +181,8 @@ const REASON: Record<ApplicationRevisionInfo["reason"], string> = { create: "Cre
 const REVISION: Record<ApplicationRevisionInfo["state"], { label: string; variant: "success" | "warning" | "danger" | "default" }> = { deploying: { label: "Setting up", variant: "warning" }, active: { label: "In use", variant: "success" }, replaced: { label: "Replaced", variant: "default" }, failed: { label: "Failed", variant: "danger" } };
 
 function History({ application: a }: { application: ApplicationDetail }) {
-  const q = useQuery({ queryKey: ["application-revisions", a.id, a.revision?.number, a.status], queryFn: () => api.get<ApplicationRevisionInfo[]>(`/api/applications/${a.id}/revisions`) });
+  // A change that is undone leads back to the same key: always ask again, or the entry stays at "Setting up".
+  const q = useQuery({ queryKey: ["application-revisions", a.id, a.revision?.number, a.status], queryFn: () => api.get<ApplicationRevisionInfo[]>(`/api/applications/${a.id}/revisions`), staleTime: 0 });
   return (
     <Advanced label="History">
       <ul className="divide-y divide-border text-[13px]">
