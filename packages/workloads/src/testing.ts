@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020.js";
 import formats from "ajv-formats";
 import { parse } from "yaml";
@@ -79,7 +80,7 @@ export class OrbitMock {
 
   constructor(o: { stepMs?: number; contract?: string } = {}) {
     this.stepMs = o.stepMs ?? 10;
-    this.api = routes(o.contract ?? new URL("../contract/orbit-service-v1.yaml", import.meta.url).pathname);
+    this.api = routes(o.contract ?? fileURLToPath(new URL("../contract/orbit-service-v1.yaml", import.meta.url)));
   }
 
   async listen(port = 0): Promise<string> {
