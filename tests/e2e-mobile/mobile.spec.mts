@@ -31,6 +31,12 @@ function inspect(): string[] {
     for (let p = el; p && p !== document.body; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return p.getBoundingClientRect().right <= width + 1;
     return false;
   };
+  // Text in a font that isn't CraftPanel's, notifications included
+  for (const el of document.body.querySelectorAll<HTMLElement>("*")) {
+    if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) || el.closest("svg, script, style") || !el.checkVisibility()) continue;
+    const family = getComputedStyle(el).fontFamily;
+    if (!/^"?(inter|mona|geist)/i.test(family)) found.push(`foreign font ${family.slice(0, 40)}: ${name(el)}`);
+  }
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
     if ((el.closest("aside") && el.closest("aside")!.getBoundingClientRect().right <= 0) || el.closest("svg, [inert], [data-sonner-toaster], .leaflet-container") || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
     const r = el.getBoundingClientRect();

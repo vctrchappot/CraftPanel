@@ -27,7 +27,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
         <TooltipProvider>
           <AuthProvider>{children}</AuthProvider>
         </TooltipProvider>
-        <Toaster position="bottom-right" toastOptions={{ className: "!bg-surface !text-foreground !border-border !shadow-lg !text-[13px]" }} />
+        {/* Sonner brings a system font of its own. */}
+        <Toaster position="bottom-right" style={{ fontFamily: "inherit" }} toastOptions={{ className: "!bg-surface !text-foreground !border-border !shadow-lg !text-[13px]" }} />
       </QueryClientProvider>
     </ThemeProvider>
   );

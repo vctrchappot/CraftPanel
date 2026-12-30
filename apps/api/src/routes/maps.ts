@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { AppError, canAccess, mapInstallSchema, mapSettingsSchema, notFound } from "@craftpanel/shared";
@@ -16,14 +18,23 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", 
 // opaque sandbox its own temporary Storage API, without granting dashboard-origin access.
 const TEMPORARY_STORAGE = `<script>(()=>{for(const name of ["localStorage","sessionStorage"]){const data=new Map();const storage={get length(){return data.size},key(i){return [...data.keys()][i]??null},getItem(key){return data.get(String(key))??null},setItem(key,value){data.set(String(key),String(value))},removeItem(key){data.delete(String(key))},clear(){data.clear()}};Object.defineProperty(window,name,{value:storage,configurable:false,writable:false})}})();</script>`;
 
+/** The dashboard's own font for the pages below; its file name changes with every build. */
+let font = "";
+function findFont(webDir?: string | null) {
+  const media = webDir && path.join(webDir, "_next/static/media");
+  const file = media && fs.existsSync(media) ? fs.readdirSync(media).find((f) => /^Inter_Variable[\w.-]*\.woff2$/.test(f)) : undefined;
+  font = file ? `@font-face{font-family:Inter;font-weight:100 900;font-display:swap;src:url(/_next/static/media/${file}) format("woff2")}` : "";
+}
+
 function page(reply: FastifyReply, content: string, status = 200) {
   return reply.code(status).type("text/html; charset=utf-8")
-    .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'")
-    .send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>World map · CraftPanel</title><style>body{margin:0;background:#111;color:#eee;font:15px system-ui}main{max-width:32rem;margin:10vh auto;padding:24px}a{color:inherit}input,button{font:inherit;padding:10px;margin-top:16px}iframe{position:fixed;border:0;width:100%;height:100%}p{line-height:1.6;color:#bbb}</style>${content}</html>`);
+    .header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'self'")
+    .send(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>World map · CraftPanel</title><style>${font}body{margin:0;background:#111;color:#eee;font:15px Inter,system-ui,sans-serif}main{max-width:32rem;margin:10vh auto;padding:24px}a{color:inherit}input,button{font:inherit;padding:10px;margin-top:16px}iframe{position:fixed;border:0;width:100%;height:100%}p{line-height:1.6;color:#bbb}</style>${content}</html>`);
 }
 
 /** A GET-only, cookie-free proxy. No client-controlled host, port, headers or redirects reach upstream. */
 export async function mapRoutes(app: FastifyInstance, ctx: AppContext) {
+  findFont(ctx.config.webDir);
   const { maps, servers } = ctx;
   type Grant = { serverId: string; revision: string; expires: number; session?: string };
   const grants = new Map<string, Grant>();

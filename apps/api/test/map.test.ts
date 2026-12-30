@@ -76,7 +76,10 @@ describe("map activation and serving", () => {
     await fsp.mkdir(path.join(dir, "plugins"), { recursive: true });
     await fsp.writeFile(path.join(dir, "plugins", "bluemap-test.jar"), "test-only");
     await fsp.writeFile(path.join(dir, "server.properties"), "level-name=world\n");
-    ctx = await createContext({ profile: "local", host: "127.0.0.1", port: 0, serveWeb: false, webDir: null, logFormat: "json", tls: null,
+    const webDir = await fsp.mkdtemp(path.join(os.tmpdir(), "cp-map-web-"));
+    await fsp.mkdir(path.join(webDir, "_next/static/media"), { recursive: true });
+    await fsp.writeFile(path.join(webDir, "_next/static/media/Inter_Variable-s.p.1a2b.woff2"), "");
+    ctx = await createContext({ profile: "local", host: "127.0.0.1", port: 0, serveWeb: false, webDir, logFormat: "json", tls: null,
       layout: dataLayout(root), corsOrigins: [], secureCookies: false, trustProxy: false, publicUrl: null, sessionTtlMs: 3600_000, logLevel: "silent", isLoopbackOnly: true });
     vi.spyOn(ctx.agent, "isRunning").mockImplementation(() => running);
     vi.spyOn(ctx.agent, "status").mockImplementation(() => status as "running" | "stopped");
@@ -186,7 +189,9 @@ describe("map activation and serving", () => {
     expect((await call(null, "GET", `/map/${id}/`)).body).toContain('type="password"');
     expect((await call(null, "GET", `/map/${id}/t/public/v/settings.json`)).statusCode).toBe(401);
     const unlock = (password: string) => app.inject({ method: "POST", url: `/map/${id}/unlock`, headers: { "content-type": "application/x-www-form-urlencoded" }, payload: new URLSearchParams({ password }).toString() });
-    expect((await unlock("wrong")).statusCode).toBe(401);
+    const wrong = await unlock("wrong");
+    expect(wrong.statusCode).toBe(401);
+    expect(wrong.body).toContain("url(/_next/static/media/Inter_Variable-s.p.1a2b.woff2)");
     const good = await unlock("map-password");
     expect(good.statusCode).toBe(303);
     const link = String(good.headers.location);
