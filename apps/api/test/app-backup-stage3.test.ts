@@ -177,7 +177,7 @@ describe("encrypted application archives and first-run restore", () => {
     vi.spyOn(ctx.rules, "stop").mockImplementationOnce(() => paused);
     const started = await upload(app, encrypted);
     try {
-      await vi.waitFor(() => expect(ctx.setup.activating).toBe(true));
+      await vi.waitFor(() => expect(ctx.setup.activating).toBe(true), { timeout: 15_000 }); // Decrypting and unpacking come first; that takes over a second on a busy Windows machine.
       expect((await app.inject({ method: "GET", url: "/api/auth/state" })).statusCode).toBe(503);
       expect((await app.inject({ method: "GET", url: "/api/auth/restore/status", headers: { "x-restore-token": started.json().token } })).json().running).toBe(true);
       expect((await app.inject({ method: "GET", url: "/api/auth/restore/status" })).statusCode).toBe(404);
