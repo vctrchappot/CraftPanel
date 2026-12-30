@@ -34,7 +34,7 @@ import { api, ApiError } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { formatPlaytime, timeAgo } from "@/lib/format";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 import { Card } from "./player-charts";
 import { LiveTag, ReasonDialog, Row, usePlayerActions } from "./player-parts";
 

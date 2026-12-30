@@ -383,6 +383,19 @@ export interface ApplicationsState {
   };
 }
 
+export interface ComposeProblem { line: number | null; message: string; hint?: string }
+/** What reading a Compose file gave. */
+export interface ComposeImport {
+  name: string | null;
+  /** null while there are problems. */
+  definition: ApplicationDefinition | null;
+  /** Values the file expects from outside; to be entered and stored as secrets. */
+  needs: string[];
+  problems: ComposeProblem[];
+  /** What CraftPanel does differently from the file. */
+  notes: string[];
+}
+
 /** What an image says about itself, to fill in the form. */
 export interface ImageInfo {
   image: string;

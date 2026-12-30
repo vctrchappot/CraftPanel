@@ -168,6 +168,19 @@ describe("applications", () => {
     expect(engine.apps.get(id)!.request.images["demo:1"]).not.toContain(good);
   });
 
+  it("removes an unused image, but not one that another application is about to start with", async () => {
+    const image = { image: "shared:1", volumes: [] };
+    const first = await make("First", image);
+    const [pinned] = Object.values(engine.apps.get(first)!.request.images);
+    // The first one goes in the moment between the second one's download and its start.
+    engine.pulled = async () => { engine.pulled = async () => undefined; expect((await call("owner", "DELETE", `/applications/${first}?backup=0`)).status).toBe(204); };
+    const second = await make("Second", image);
+    expect(await detail(second)).toMatchObject({ status: "running", lastError: null });
+    expect(engine.images.has(pinned!)).toBe(true);
+    await call("owner", "DELETE", `/applications/${second}?backup=0`);
+    expect(engine.images.has(pinned!)).toBe(false);
+  });
+
   it("applies changes to a stopped application at its next start", async () => {
     const id = await make("Sleepy");
     await call("owner", "POST", `/applications/${id}/stop`);

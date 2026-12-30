@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { ConsoleLine, InstallProgress, JobInfo, OnlinePlayer, ServerDetail, ServerMetrics, ServerSummary, WsClientMessage, WsServerMessage } from "@craftpanel/shared";
+import type { ApplicationLogLine, ApplicationMetrics, ApplicationSummary, ConsoleLine, InstallProgress, JobInfo, OnlinePlayer, ServerDetail, ServerMetrics, ServerSummary, WsClientMessage, WsServerMessage } from "@craftpanel/shared";
 import { sessionToken, wsUrl } from "./api";
 
 type Listener = (msg: WsServerMessage) => void;
@@ -18,6 +18,7 @@ class RealtimeClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private subs = new Map<string, number>();
+  private appSubs = new Map<string, number>();
   private retry = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closedByUser = false;
@@ -38,6 +39,7 @@ class RealtimeClient {
       this.retry = 0;
       this.setState("open");
       for (const id of this.subs.keys()) this.send({ type: "subscribe", serverId: id });
+      for (const id of this.appSubs.keys()) this.send({ type: "application-subscribe", applicationId: id });
     };
     ws.onmessage = (ev) => {
       let msg: WsServerMessage;
@@ -115,6 +117,17 @@ class RealtimeClient {
       } else this.subs.set(serverId, c);
     };
   }
+  subscribeApplication(applicationId: string) {
+    const n = this.appSubs.get(applicationId) ?? 0;
+    this.appSubs.set(applicationId, n + 1);
+    if (n === 0) this.send({ type: "application-subscribe", applicationId });
+    return () => {
+      const c = (this.appSubs.get(applicationId) ?? 1) - 1;
+      if (c > 0) return void this.appSubs.set(applicationId, c);
+      this.appSubs.delete(applicationId);
+      this.send({ type: "application-unsubscribe", applicationId });
+    };
+  }
 }
 
 const RealtimeContext = React.createContext<RealtimeClient | null>(null);
@@ -142,15 +155,23 @@ export function RealtimeProvider({ children, enabled }: { children: React.ReactN
       } else if (msg.type === "install" && msg.progress.done) {
         void qc.invalidateQueries({ queryKey: ["servers"] });
         void qc.invalidateQueries({ queryKey: ["server", msg.progress.serverId] });
+      } else if (msg.type === "application") {
+        const app = msg.application;
+        qc.setQueryData<ApplicationSummary[]>(["applications"], (prev) => prev && (prev.some((a) => a.id === app.id) ? prev.map((a) => (a.id === app.id ? app : a)) : [...prev, app]));
+        void qc.invalidateQueries({ queryKey: ["application", app.id] });
+      } else if (msg.type === "application-removed") {
+        qc.setQueryData<ApplicationSummary[]>(["applications"], (prev) => prev?.filter((a) => a.id !== msg.applicationId));
+        void qc.invalidateQueries({ queryKey: ["application-backups"] });
       } else if (msg.type === "job") {
-        // Job lists are keyed ["jobs", serverId | "all"] (components/jobs.tsx): put the job into each list it belongs to.
+        // Job lists are keyed ["jobs", serverId | applicationId | "all"] (components/jobs.tsx): put the job into each list it belongs to.
         for (const [key, list] of qc.getQueriesData<JobInfo[]>({ queryKey: ["jobs"] })) {
           const scope = key[1];
-          if (!list || (scope !== "all" && scope !== msg.job.serverId)) continue;
+          if (!list || (scope !== "all" && scope !== msg.job.serverId && scope !== msg.job.applicationId)) continue;
           const next = [msg.job, ...list.filter((j) => j.id !== msg.job.id)];
           next.sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || b.startedAt - a.startedAt);
           qc.setQueryData(key, next);
         }
+        if (msg.job.applicationId && msg.job.state !== "running") void qc.invalidateQueries({ queryKey: ["application-backups"] });
       }
     });
     // Signed out elsewhere (4001) or access changed (4002): reload what the user may see.
@@ -162,6 +183,8 @@ export function RealtimeProvider({ children, enabled }: { children: React.ReactN
         void qc.invalidateQueries({ queryKey: ["servers"] });
         void qc.invalidateQueries({ queryKey: ["server"] });
         void qc.invalidateQueries({ queryKey: ["jobs"] });
+        void qc.invalidateQueries({ queryKey: ["applications"] });
+        void qc.invalidateQueries({ queryKey: ["application"] });
       } else {
         qc.setQueryData<ServerSummary[]>(["servers"], (rows) => rows?.map((s) => ({ ...s, status: "unknown" })));
         qc.setQueriesData<ServerDetail>({ queryKey: ["server"] }, (s) => s ? { ...s, status: "unknown", players: [], playersOnline: 0, pid: null } : s);
@@ -239,3 +262,27 @@ export function useServerStream(serverId: string | null) {
 
   return { lines, setLines, metrics, players, install };
 }
+
+const MAX_APP_LINES = 3000;
+
+/** Live log lines and load of one application (subscribes while mounted). */
+export function useApplicationStream(id: string | null) {
+  const c = useRealtime();
+  const [lines, setLines] = React.useState<ApplicationLogLine[]>([]);
+  const [metrics, setMetrics] = React.useState<ApplicationMetrics | null>(null);
+  React.useEffect(() => {
+    if (!id) return;
+    setLines([]);
+    setMetrics(null);
+    const off = c.on((msg) => {
+      if (msg.type === "application-logs" && msg.applicationId === id) setLines((prev) => (msg.replay ? msg.lines : prev.concat(msg.lines)).slice(-MAX_APP_LINES));
+      else if (msg.type === "application-metrics" && msg.applicationId === id) setMetrics(msg.metrics);
+      else if (msg.type === "application" && msg.application.id === id && !["running", "unhealthy", "starting"].includes(msg.application.status)) setMetrics(null);
+    });
+    const unsub = c.subscribeApplication(id);
+    const offState = c.onState((state) => { if (state !== "open") setMetrics(null); });
+    return () => { off(); unsub(); offState(); };
+  }, [c, id]);
+  return { lines, metrics };
+}
+export type ApplicationStream = ReturnType<typeof useApplicationStream>;

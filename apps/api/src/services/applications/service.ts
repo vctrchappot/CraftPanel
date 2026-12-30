@@ -25,6 +25,7 @@ const SETTLE_MS = 3_000;
 
 export const parseDefinition = (r: { definition: string }) => JSON.parse(r.definition) as ApplicationDefinition;
 export const volumesInUse = (r: Pick<ApplicationRow, "volumes">) => JSON.parse(r.volumes) as Record<string, number>;
+const DEPLOYMENT_FAILED = "The last deployment failed";
 const secretContext = (id: string, name: string) => `application:${id}:${name}`;
 
 /** Errors of the container engine as answers of the API. */
@@ -54,6 +55,8 @@ export class ApplicationService {
   private live = new Map<string, ServiceState[]>();
   /** What is being done to an application right now; hides the states in between. */
   private busy = new Map<string, ApplicationStatus>();
+  /** Images that running deployments need, with how many need them. */
+  private wanted = new Map<string, number>();
   private lastSent = new Map<string, string>();
   private queues = new Queues();
   private loop: AbortController | null = null;
@@ -205,6 +208,8 @@ export class ApplicationService {
       if (this.busy.has(row.id) || s.status === "unknown" || s.status === row.lastStatus) continue;
       await this.save(row.id, { lastStatus: s.status });
       const why = `${s.statusService && row.definition.includes(s.statusService) && s.images.length > 1 ? `${s.statusService}: ` : ""}${s.statusDetail ?? ""}`;
+      // A failed deployment has told so itself.
+      if (s.status === "failed" && s.statusDetail === DEPLOYMENT_FAILED) continue;
       if (s.status === "failed") await this.activity.event(null, "application.failed", `${row.name} stopped unexpectedly${why ? ` (${why})` : ""}`, { level: "error", applicationId: row.id });
       else if (s.status === "unhealthy") await this.activity.event(null, "application.unhealthy", `${row.name} is running, but its health check fails`, { level: "warn", applicationId: row.id });
       else if (s.status === "running" && ["failed", "unhealthy"].includes(row.lastStatus)) await this.activity.event(null, "application.recovered", `${row.name} is running again`, { applicationId: row.id });
@@ -228,7 +233,7 @@ export class ApplicationService {
     if (busy) return { status: busy, service: null, detail: null };
     if (!this.connected) return { status: "unknown", service: null, detail: null };
     const services = this.live.get(row.id) ?? [];
-    if (!services.length && row.lastError) return { status: "failed", service: null, detail: "The last deployment failed" };
+    if (!services.length && row.lastError) return { status: "failed", service: null, detail: DEPLOYMENT_FAILED };
     if (!services.length && row.desiredRunning) return { status: "failed", service: null, detail: "Its containers are gone; start it to create them again" };
     return applicationStatus(services, row.desiredRunning);
   }
@@ -342,12 +347,13 @@ export class ApplicationService {
   }
 
   /** The pinned image per name: from `keep` if it is there, else what the tag means now. */
-  private async pin(d: ApplicationDefinition, keep: Record<string, string>, job: JobHandle): Promise<Record<string, string>> {
+  private async pin(d: ApplicationDefinition, keep: Record<string, string>, job: JobHandle, wanted: string[]): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
     for (const image of new Set(d.services.map((s) => s.image))) {
       const auth = await this.auth(image);
       job.progress(`Looking up ${image}`);
       out[image] = keep[image] ?? pinnedImage(image, (await this.engine.resolve(image, auth)).digest);
+      await this.want(out[image], wanted);
       await this.engine.pull(out[image], auth, (_stage, percent) => job.progress(`Downloading ${image}`, percent));
     }
     return out;
@@ -483,9 +489,10 @@ export class ApplicationService {
     const revision = { id: crypto.randomUUID(), applicationId: id, number: (last?.number ?? 0) + 1, definition: JSON.stringify(next.definition), images: "{}", reason, state: "deploying" as const, actor: actor.username, createdAt: Date.now() };
     await this.db.insert(applicationRevisions).values(revision);
     let touched = false;
+    const wanted: string[] = [];
     try {
       // Everything that can fail without interrupting the application comes first.
-      const images = await this.pin(next.definition, next.images, job);
+      const images = await this.pin(next.definition, next.images, job, wanted);
       next.images = images;
       await this.db.update(applicationRevisions).set({ images: JSON.stringify(images) }).where(eq(applicationRevisions.id, revision.id));
       touched = true;
@@ -507,6 +514,9 @@ export class ApplicationService {
       await this.save(id, { lastError: message });
       await this.activity.event(null, "application.deploy_failed", `${this.title(reason, row.name)} failed: ${message}`, { level: "error", actor, applicationId: id });
       throw new AppError(409, "deploy_failed", message, err.hint);
+    } finally {
+      // From here on the revision in the database keeps them.
+      this.release(wanted);
     }
     // One transaction, so a crash leaves either version whole: definition, volumes and values belong together.
     const values = await Promise.all(Object.entries(next.secrets).map(async ([name, value]) => ({ applicationId: id, name, value: await this.box.seal(value, secretContext(id, name)), updatedAt: revision.createdAt })));
@@ -541,7 +551,21 @@ export class ApplicationService {
       if (n <= 2 || r.state !== "replaced") for (const i of Object.values(JSON.parse(r.images) as Record<string, string>)) keep.add(i);
     }
     const old = new Set(all.filter((r) => r.applicationId === id).flatMap((r) => Object.values(JSON.parse(r.images) as Record<string, string>)));
-    for (const image of old) if (!keep.has(image)) await this.engine.removeImage(image).catch(() => undefined);
+    for (const image of old) if (!keep.has(image)) await this.dropImage(image);
+  }
+
+  /**
+   * Images a running deployment needs are not removed on behalf of another application. Marking waits for a removal
+   * that is under way, so that the download after it notices the image is gone.
+   */
+  private want(image: string, wanted: string[]) {
+    return this.queues.run("images", async () => { wanted.push(image); this.wanted.set(image, (this.wanted.get(image) ?? 0) + 1); });
+  }
+  private release(wanted: string[]) {
+    for (const image of wanted) { const n = (this.wanted.get(image) ?? 1) - 1; if (n) this.wanted.set(image, n); else this.wanted.delete(image); }
+  }
+  private dropImage(image: string): Promise<void> {
+    return this.queues.run("images", async () => { if (!this.wanted.has(image)) await this.engine.removeImage(image).catch(() => undefined); });
   }
 
   /** Waits until the services run and their health checks pass; throws when one fails or takes too long. */
@@ -624,7 +648,7 @@ export class ApplicationService {
       await this.db.delete(applicationMetricBuckets).where(eq(applicationMetricBuckets.applicationId, id));
       await this.db.delete(applications).where(eq(applications.id, id));
       const others = new Set((await this.db.select().from(applicationRevisions)).flatMap((r) => Object.values(JSON.parse(r.images) as Record<string, string>)));
-      for (const image of new Set(images)) if (!others.has(image)) await this.engine.removeImage(image).catch(() => undefined);
+      for (const image of new Set(images)) if (!others.has(image)) await this.dropImage(image);
       this.live.delete(id);
       this.lastSent.delete(id);
     });

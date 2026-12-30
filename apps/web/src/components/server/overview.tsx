@@ -10,7 +10,8 @@ import { formatBytes, formatDuration, timeAgo } from "@/lib/format";
 import { connectEntries, type ConnectionAddresses } from "@/lib/network";
 import { EventList } from "../activity";
 import { Unavailable } from "../status";
-import { CopyButton, type Stream } from "./workspace";
+import { CopyButton } from "../copy-button";
+import type { Stream } from "./workspace";
 import { ConsoleLines } from "./console";
 
 interface Overview {

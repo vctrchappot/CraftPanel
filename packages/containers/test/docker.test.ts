@@ -29,7 +29,7 @@ describe.skipIf(!socket)("Docker Engine", () => {
       expect((await engine.pull(images[image]!, null, none)).digest).toBe(digest);
     }
   }, 120_000);
-  afterAll(async () => { for (const i of ids) { await engine.remove(i); await engine.removeVolumes(i, []); } expect(await engine.list()).toEqual([]); }, 120_000);
+  afterAll(async () => { for (const i of ids) { await engine.remove(i); await engine.removeVolumes(i, []); } expect(await engine.list()).toEqual([]); expect(await engine.tidy(), "helpers left behind").toBe(0); }, 120_000);
 
   it("describes itself and refuses unknown images", async () => {
     expect(await engine.info()).toMatchObject({ limits: true, architecture: expect.stringMatching(/arm64|amd64/) });

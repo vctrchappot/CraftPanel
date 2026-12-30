@@ -5,13 +5,13 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useTheme } from "next-themes";
 import { Command } from "cmdk";
-import { Activity, Archive, Boxes, ChevronsUpDown, ExternalLink, Globe, Sparkles, LayoutGrid, LogOut, Menu, Monitor, Moon, Plus, Search, Settings, Sun, Server as ServerIcon, KeyRound, X } from "lucide-react";
+import { Activity, AppWindow, Archive, Boxes, ChevronsUpDown, ExternalLink, Globe, Sparkles, LayoutGrid, LogOut, Menu, Monitor, Moon, Plus, Search, Settings, Sun, Server as ServerIcon, KeyRound, X } from "lucide-react";
 import { Button, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Skeleton } from "@craftpanel/ui";
 import { CRAFTPANEL_SITE_URL, ROLE_LABELS } from "@craftpanel/shared";
 import { useSignOut, useAuth, useCan } from "@/lib/auth";
 import { RealtimeProvider, useConnectionState } from "@/lib/realtime";
-import { useServers, useServersActiveFirst } from "@/lib/queries";
-import { StatusDot } from "./status";
+import { useApplications, useApplicationsOn, useServers, useServersActiveFirst } from "@/lib/queries";
+import { ApplicationDot, StatusDot } from "./status";
 import { SidebarServer } from "./sidebar-servers";
 import { Logo, Wordmark } from "./logo";
 import { TwoFactorRequired } from "./auth-forms";
@@ -25,6 +25,13 @@ const NAV = [
   { href: "/backups/", label: "Backups", icon: Archive },
   { href: "/settings/", label: "Settings", icon: Settings },
 ];
+const APPLICATIONS = { href: "/applications/", label: "Applications", icon: AppWindow };
+
+/** The applications entry only exists for people who can see them, once the owner switched the section on. */
+function useNav() {
+  const on = useApplicationsOn();
+  return on ? [...NAV.slice(0, 2), APPLICATIONS, ...NAV.slice(2)] : NAV;
+}
 
 /** Authenticated application frame. Redirects to setup/login when needed. */
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -118,6 +125,7 @@ function Frame({ children }: { children: React.ReactNode }) {
 }
 
 function Sidebar({ onSearch }: { onSearch: () => void }) {
+  const nav = useNav();
   const pathname = usePathname();
   const params = useSearchParams();
   const activeServer = pathname.startsWith("/server") ? params.get("id") : null;
@@ -146,7 +154,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
         <AssistantSidebarButton />
       </div>
       <nav className="space-y-0.5 px-3 py-2" aria-label="Primary">
-        {NAV.map((item) => {
+        {nav.map((item) => {
           const active = item.href === "/" ? pathname === "/" : pathname.startsWith(item.href.replace(/\/$/, "")) && !(item.href === "/servers/" && pathname.startsWith("/server/"));
           return (
             <Link
@@ -154,7 +162,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
               href={item.href}
               className={cn(
                 "flex h-8 items-center gap-2.5 rounded-md px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                active || (item.href === "/servers/" && pathname.startsWith("/server")) ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                active || (item.href === "/servers/" && pathname.startsWith("/server")) || (item === APPLICATIONS && pathname.startsWith("/application")) ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
             >
               <item.icon className="size-4" />
@@ -276,7 +284,9 @@ const SERVER_TABS = ["overview", "console", "players", "worlds", "plugins", "fil
 
 function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const router = useRouter();
+  const nav = useNav();
   const servers = useServers();
+  const applications = useApplications();
   const go = (href: string) => {
     onOpenChange(false);
     router.push(href);
@@ -293,7 +303,7 @@ function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (
           <Command.List className="scrollbar-thin max-h-80 overflow-y-auto p-2">
             <Command.Empty className="py-8 text-center text-sm text-muted-foreground">No results.</Command.Empty>
             <Command.Group heading="Navigate" className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground">
-              {NAV.map((n) => (
+              {nav.map((n) => (
                 <Command.Item key={n.href} onSelect={() => go(n.href)} className={item}>
                   <n.icon />
                   {n.label}
@@ -319,6 +329,17 @@ function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (
                     </Command.Item>
                   )),
                 ])}
+              </Command.Group>
+            )}
+            {!!applications.data?.length && (
+              <Command.Group heading="Applications" className="[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group-heading]]:text-muted-foreground">
+                {applications.data.map((a) => (
+                  <Command.Item key={a.id} value={`${a.name} application ${a.id}`} onSelect={() => go(`/application/?id=${a.id}`)} className={item}>
+                    <AppWindow />
+                    {a.name}
+                    <ApplicationDot status={a.status} className="ml-auto" />
+                  </Command.Item>
+                ))}
               </Command.Group>
             )}
           </Command.List>

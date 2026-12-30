@@ -10,7 +10,7 @@ import { api, errorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { formatDateTime, timeAgo } from "@/lib/format";
-import { CopyButton } from "./server/workspace";
+import { CopyButton } from "./copy-button";
 
 // ---- two-factor sign-in --------------------------------------------------------
 

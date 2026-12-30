@@ -289,6 +289,12 @@ export class DockerEngine implements ContainerEngine {
   }
 
   async importVolume(id: string, volume: string, generation: number, image: string, tar: Readable) {
+    try { await this.fillVolume(id, volume, generation, image, tar); }
+    // An archive nobody reads to its end would keep its source open, such as the helper of an export.
+    finally { tar.destroy(); }
+  }
+
+  private async fillVolume(id: string, volume: string, generation: number, image: string, tar: Readable) {
     assertVolume(id, volume, generation);
     const name = volumeName(id, volume, generation);
     if ((await this.open("GET", `${API}/volumes/${name}`).then((r) => { r.resume(); return r.statusCode; })) === 200) throw new EngineError("conflict", "The volume exists already");
@@ -312,9 +318,11 @@ export class DockerEngine implements ContainerEngine {
   }
 
   /** Helpers a crash left behind. */
-  async tidy() {
+  async tidy(): Promise<number> {
+    let found = 0;
     const filters = JSON.stringify({ label: [`${LABEL.instance}=${this.o.instance}`, LABEL.helper] });
-    for (const c of await this.json<Container[]>("GET", `${API}/containers/json`, { query: { all: 1, filters } })) await this.dropHelper(c.Id);
+    for (const c of await this.json<Container[]>("GET", `${API}/containers/json`, { query: { all: 1, filters } })) { await this.dropHelper(c.Id); found++; }
+    return found;
   }
 
   // ---- logs and statistics ------------------------------------------------------------------

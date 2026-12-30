@@ -10,7 +10,7 @@ import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { BedrockPlayers, RealAddresses } from "./tunnel-extras";
 import { AddressBox, Code, Command, Ext, hostPort, ShareAddress, StatusLine, Step, Steps, TestAddress, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle, Waiting } from "./tunnel-parts";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 
 type Method = "playit" | "pinggy" | "upnp" | "tailscale" | "vps" | "ngrok" | "e4mc" | "minekube" | "manual";
 

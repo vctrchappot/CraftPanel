@@ -65,6 +65,19 @@ const BY_KIND: Record<string, EventStyle> = {
   "world.pregen_started": { tone: "neutral", icon: "pregen" },
   "plugin.removed": { tone: "neutral", icon: "deleted" },
   "proxy.secret_regenerated": { tone: "neutral", icon: "secret" },
+  "application.started": { tone: "running", icon: "start" },
+  "application.recovered": { tone: "running", icon: "online" },
+  "application.restarted": { tone: "starting", icon: "restart" },
+  "application.stopped": { tone: "stopped", icon: "stopped" },
+  "application.failed": { tone: "crashed", icon: "crashed" },
+  "application.deploy_failed": { tone: "crashed", icon: "error" },
+  "application.unhealthy": { tone: "warning", icon: "warning" },
+  "application.created": { tone: "neutral", icon: "created" },
+  "application.deleted": { tone: "neutral", icon: "deleted" },
+  "application.updated": { tone: "neutral", icon: "update" },
+  "application.update_available": { tone: "neutral", icon: "update" },
+  "application.backup_created": { tone: "neutral", icon: "backup" },
+  "application.restored": { tone: "neutral", icon: "restore" },
   "java.installed": { tone: "neutral", icon: "java" },
 };
 
@@ -81,6 +94,8 @@ const BY_PREFIX: Record<string, EventIcon> = {
   ddns: "network",
   tunnel: "network",
   bedrock: "network",
+  application: "config",
+  registry: "secret",
   craftpanel: "update",
   java: "java",
 };

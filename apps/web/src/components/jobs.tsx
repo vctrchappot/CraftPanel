@@ -8,10 +8,10 @@ import { Badge, Button, Panel, Progress, Skeleton, cn } from "@craftpanel/ui";
 import type { JobInfo, JobState } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { formatDateTime, formatDuration, timeAgo } from "@/lib/format";
-import { useServers } from "@/lib/queries";
+import { useApplications, useServers } from "@/lib/queries";
 
-/** Query key of a job list: every job the user may see, or one server's. Kept live by RealtimeProvider. */
-export const jobsKey = (serverId?: string) => ["jobs", serverId || "all"] as const;
+/** Query key of a job list: every job the user may see, or those of one server or application. Kept live by RealtimeProvider. */
+export const jobsKey = (id?: string) => ["jobs", id || "all"] as const;
 
 const STATE: Record<JobState, { icon: React.ReactNode; label: string; className: string }> = {
   running: { icon: <Loader2 className="animate-spin" />, label: "Running", className: "text-foreground" },
@@ -20,7 +20,7 @@ const STATE: Record<JobState, { icon: React.ReactNode; label: string; className:
   interrupted: { icon: <CircleAlert />, label: "Interrupted", className: "text-status-starting" },
 };
 
-function JobRow({ job, serverName }: { job: JobInfo; serverName?: string }) {
+function JobRow({ job, target }: { job: JobInfo; target?: { name: string; href: string } }) {
   const state = STATE[job.state];
   const took = job.finishedAt ? job.finishedAt - job.startedAt : null;
   return (
@@ -40,9 +40,9 @@ function JobRow({ job, serverName }: { job: JobInfo; serverName?: string }) {
         {job.error && job.state !== "running" && <p className={cn("break-words", job.state === "failed" ? "text-status-crashed" : "text-status-starting")}>{job.error}</p>}
         {job.hint && job.state !== "running" && <p className="break-words text-muted-foreground">{job.hint}</p>}
         <p className="text-xs text-muted-foreground">
-          {serverName && job.serverId && (
+          {target && (
             <>
-              <Link href={`/server/?id=${job.serverId}`} className="hover:text-foreground hover:underline">{serverName}</Link>
+              <Link href={target.href} className="hover:text-foreground hover:underline">{target.name}</Link>
               {" · "}
             </>
           )}
@@ -56,11 +56,15 @@ function JobRow({ job, serverName }: { job: JobInfo; serverName?: string }) {
 }
 
 /** Long operations (installs, backups, restores, CraftPanel backups) with live progress and how they ended. */
-export function JobList({ serverId, showServer }: { serverId?: string; showServer?: boolean }) {
+export function JobList({ serverId, applicationId, showServer }: { serverId?: string; applicationId?: string; showServer?: boolean }) {
   const [limit, setLimit] = React.useState(5);
   const servers = useServers();
-  const q = useQuery({ queryKey: jobsKey(serverId), queryFn: () => api.get<JobInfo[]>(`/api/jobs?limit=50${serverId ? `&serverId=${serverId}` : ""}`) });
-  const names = React.useMemo(() => new Map(servers.data?.map((s) => [s.id, s.name]) ?? []), [servers.data]);
+  const applications = useApplications();
+  const q = useQuery({ queryKey: jobsKey(serverId ?? applicationId), queryFn: () => api.get<JobInfo[]>(`/api/jobs?limit=50${serverId ? `&serverId=${serverId}` : ""}${applicationId ? `&applicationId=${applicationId}` : ""}`) });
+  const targets = React.useMemo(() => new Map<string, { name: string; href: string }>([
+    ...(servers.data ?? []).map((s) => [s.id, { name: s.name, href: `/server/?id=${s.id}` }] as const),
+    ...(applications.data ?? []).map((a) => [a.id, { name: a.name, href: `/application/?id=${a.id}` }] as const),
+  ]), [servers.data, applications.data]);
   if (q.isLoading) return <Skeleton className="h-24 rounded-lg" />;
   const list = q.data ?? [];
   if (!list.length) return <Panel><p className="p-6 text-center text-[13px] text-muted-foreground">No installs, backups or restores yet.</p></Panel>;
@@ -69,7 +73,7 @@ export function JobList({ serverId, showServer }: { serverId?: string; showServe
   return (
     <Panel>
       <ul className="divide-y divide-border">
-        {shown.map((job) => <JobRow key={job.id} job={job} serverName={showServer ? (job.serverId ? names.get(job.serverId) : undefined) : undefined} />)}
+        {shown.map((job) => <JobRow key={job.id} job={job} target={showServer ? targets.get(job.serverId ?? job.applicationId ?? "") : undefined} />)}
       </ul>
       {list.length > shown.length && (
         <div className="border-t border-border p-3 text-center">

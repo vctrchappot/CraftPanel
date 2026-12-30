@@ -6,7 +6,7 @@ import { Button, Callout, cn } from "@craftpanel/ui";
 import type { ServerTunnels, TunnelProviderId, TunnelStatus, TunnelTest } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/queries";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 
 /** Everything that shows this server's addresses. */
 export const tunnelKeys = (id: string) => [["tunnels", id], ["network", id], ["overview", id], ["server", id]];

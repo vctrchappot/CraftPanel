@@ -2,19 +2,10 @@ import { isMap, isScalar, LineCounter, parseDocument, type Document } from "yaml
 import {
   applicationDefinitionSchema, DEFAULT_CONTAINER_CAPABILITIES, EXTRA_CONTAINER_CAPABILITIES, literalValue, SECRET_NAME,
   type ApplicationDefinition, type ApplicationDefinitionInput,
+  type ComposeImport, type ComposeProblem,
 } from "@craftpanel/shared";
 
-export interface ComposeProblem { line: number | null; message: string; hint?: string }
-export interface ComposeImport {
-  name: string | null;
-  /** null while there are problems. */
-  definition: ApplicationDefinition | null;
-  /** Values the file expects from outside; to be entered and stored as secrets. */
-  needs: string[];
-  problems: ComposeProblem[];
-  /** What CraftPanel does differently from the file. */
-  notes: string[];
-}
+export type { ComposeImport, ComposeProblem };
 
 type Path = (string | number)[];
 type ServiceInput = ApplicationDefinitionInput["services"][number];

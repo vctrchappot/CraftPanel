@@ -9,11 +9,16 @@ const dataDir = process.env.E2E_DATA_DIR ?? path.join(os.tmpdir(), `craftpanel-e
 // directory. They download real server software and start a real server.
 export default defineConfig({
   testDir: "tests/e2e",
+  // The applications need a Docker Engine: E2E_APPLICATIONS=1 with CRAFTPANEL_DOCKER_SOCKET (and _CLI) runs only those.
+  ...(process.env.E2E_APPLICATIONS ? {
+    testDir: "tests/e2e-applications",
+    projects: [{ name: "setup", testMatch: "setup.ts" }, { name: "applications", testMatch: "*.spec.ts", dependencies: ["setup"] }],
+  } : {}),
   outputDir: "test-results/playwright",
   timeout: 15 * 60 * 1000,
   expect: { timeout: 15_000 },
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: !!process.env.E2E_APPLICATIONS,
+  workers: process.env.E2E_APPLICATIONS ? 3 : 1,
   reporter: [["list"]],
   use: { baseURL: `http://127.0.0.1:${port}`, viewport: { width: 1440, height: 900 }, trace: "retain-on-failure" },
   webServer: [{

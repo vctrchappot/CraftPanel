@@ -2,8 +2,9 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import type { ServerDetail, ServerStatus, ServerSummary } from "@craftpanel/shared";
+import type { ApplicationDetail, ApplicationsState, ApplicationSummary, ServerDetail, ServerStatus, ServerSummary } from "@craftpanel/shared";
 import { api, errorMessage } from "./api";
+import { useCan } from "./auth";
 
 export function useServers() {
   return useQuery({ queryKey: ["servers"], queryFn: () => api.get<ServerSummary[]>("/api/servers") });
@@ -24,6 +25,43 @@ export function useServersActiveFirst() {
 
 export function useServer(id: string | null) {
   return useQuery({ queryKey: ["server", id], queryFn: () => api.get<ServerDetail>(`/api/servers/${id}`), enabled: !!id });
+}
+
+/** Whether the Applications section is on, and whether Docker answers. Nobody without access to applications asks. */
+export function useApplicationsState() {
+  const can = useCan("application.view");
+  return useQuery({
+    queryKey: ["applications-state"],
+    queryFn: () => api.get<ApplicationsState>("/api/applications/state"),
+    enabled: can,
+    // While Docker doesn't answer, notice soon when it is back.
+    refetchInterval: (q) => (q.state.data?.enabled ? (q.state.data.engine.connected ? 60_000 : 5_000) : false),
+  });
+}
+
+/** The user can see applications and the section is on. */
+export function useApplicationsOn(): boolean {
+  const can = useCan("application.view");
+  return !!useApplicationsState().data?.enabled && can;
+}
+
+export function useApplications() {
+  const on = useApplicationsOn();
+  return useQuery({ queryKey: ["applications"], queryFn: () => api.get<ApplicationSummary[]>("/api/applications"), enabled: on });
+}
+
+export function useApplication(id: string | null) {
+  const on = useApplicationsOn();
+  return useQuery({ queryKey: ["application", id], queryFn: () => api.get<ApplicationDetail>(`/api/applications/${id}`), enabled: !!id && on });
+}
+
+export function useApplicationLifecycle(id: string) {
+  const inv = [["application", id], ["applications"]];
+  return {
+    start: useAction(() => api.post(`/api/applications/${id}/start`), { invalidate: inv }),
+    stop: useAction(() => api.post(`/api/applications/${id}/stop`), { invalidate: inv }),
+    restart: useAction(() => api.post(`/api/applications/${id}/restart`), { invalidate: inv }),
+  };
 }
 
 /** Mutation helper with toast feedback and cache invalidation. */

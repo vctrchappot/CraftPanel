@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { AlertTriangle, Copy, MoreHorizontal, Play, RotateCw, Skull, Square, Download, RefreshCcw } from "lucide-react";
+import { AlertTriangle, MoreHorizontal, Play, RotateCw, Skull, Square, Download, RefreshCcw } from "lucide-react";
 import {
   Button,
   Callout,
@@ -261,24 +261,5 @@ function Banners({ server: s, stream }: { server: ServerDetail; stream: Stream }
         </Callout>
       )}
     </div>
-  );
-}
-
-export function CopyButton({ value, label }: { value: string; label?: string }) {
-  const [copied, setCopied] = React.useState(false);
-  return (
-    <Button
-      variant="ghost"
-      size="xs"
-      onClick={async () => {
-        await navigator.clipboard.writeText(value).catch(() => undefined);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      }}
-      aria-label={`Copy ${label ?? value}`}
-    >
-      <Copy />
-      {copied ? "Copied" : (label ?? "Copy")}
-    </Button>
   );
 }

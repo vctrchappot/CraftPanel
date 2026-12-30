@@ -13,6 +13,10 @@ export class FakeEngine implements ContainerEngine {
   releases = new Map<string, string>();
   /** Pinned images whose containers exit right away. */
   broken = new Set<string>();
+  /** Downloaded images; nothing starts without its image. */
+  images = new Set<string>();
+  /** Runs after a download. */
+  pulled: (image: string) => Promise<void> = async () => undefined;
   calls: string[] = [];
   auths: (RegistryAuth | null)[] = [];
   down = false;
@@ -37,11 +41,12 @@ export class FakeEngine implements ContainerEngine {
     if (image.includes("missing")) throw new EngineError("no_image", `${image} was not found`, "Check the name and the tag.");
     return { digest: this.releases.get(image) ?? digest(image) };
   }
-  async pull(image: string, _auth: RegistryAuth | null, on: Progress) { this.up(); on("Downloading", 50); return { image, digest: image.split("@")[1] ?? null, ports: [{ container: 80, protocol: "tcp" as const }], volumes: ["/data"], env: {}, user: null, size: 1 }; }
-  async removeImage(image: string) { this.calls.push(`removeImage ${image}`); }
+  async pull(image: string, _auth: RegistryAuth | null, on: Progress) { this.up(); on("Downloading", 50); this.images.add(image); await this.pulled(image); return { image, digest: image.split("@")[1] ?? null, ports: [{ container: 80, protocol: "tcp" as const }], volumes: ["/data"], env: {}, user: null, size: 1 }; }
+  async removeImage(image: string) { this.calls.push(`removeImage ${image}`); this.images.delete(image); }
   async deploy(id: string, raw: DeployRequest) {
     this.up();
     const request = structuredClone(checkRequest(id, raw, ["/srv/media"]));
+    for (const image of Object.values(request.images)) if (!this.images.has(image)) throw new EngineError("no_image", `No such image: ${image}`);
     this.calls.push(`deploy ${id}`);
     for (const s of request.definition.services) for (const v of s.volumes) { const n = volumeName(id, v.name, request.volumes[v.name]!); if (!this.volumes.has(n)) this.volumes.set(n, "empty"); }
     this.apps.set(id, { request, services: request.definition.services.map((s) => this.state(s.name, !this.broken.has(request.images[s.image]!))) });
