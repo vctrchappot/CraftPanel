@@ -150,7 +150,8 @@ const REASON: Record<ApplicationRevisionInfo["reason"], string> = { create: "Cre
 const REVISION: Record<ApplicationRevisionInfo["state"], { label: string; variant: "success" | "warning" | "danger" | "default" }> = { deploying: { label: "Setting up", variant: "warning" }, active: { label: "In use", variant: "success" }, replaced: { label: "Replaced", variant: "default" }, failed: { label: "Failed", variant: "danger" } };
 
 function History({ application: a }: { application: ApplicationDetail }) {
-  const q = useQuery({ queryKey: ["application-revisions", a.id, a.revision?.number, a.status], queryFn: () => api.get<ApplicationRevisionInfo[]>(`/api/applications/${a.id}/revisions`) });
+  // A change that is undone leads back to the same key: always ask again, or the entry stays at "Setting up".
+  const q = useQuery({ queryKey: ["application-revisions", a.id, a.revision?.number, a.status], queryFn: () => api.get<ApplicationRevisionInfo[]>(`/api/applications/${a.id}/revisions`), staleTime: 0 });
   return (
     <Advanced label="History">
       <ul className="divide-y divide-border text-[13px]">
