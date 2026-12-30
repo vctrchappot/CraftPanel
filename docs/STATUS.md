@@ -1,5 +1,15 @@
 # Implementation status
 
+## Applications on a connected platform (2026-12-30)
+
+An application runs on this computer or on a platform behind one provider interface, starting with Orbit; design in [architecture/applications.md](architecture/applications.md#12-connected-platforms). Not released yet.
+
+- 🧪 `packages/workloads/test` and `apps/api/test/application-hosts.test.ts` against a mock that checks both sides with Orbit's OpenAPI contract: approval, lost answers, revision conflicts, revoked credentials, fewer permissions, updates with undo, private registries, restart of CraftPanel in between. All of it without Docker.
+- 🧪 Browser (`E2E_PLATFORMS=1`), 390 and 1440 px, light and dark: connect, unsupported template with its reason, approval, change taken back, backup, outage, remove only from CraftPanel.
+- ✅ `orbit.mjs` against a real Orbit (development state after 0.17.0 with Service API 1.0.0; control plane, agent and Podman 5.7 in one Ubuntu ARM64 VM, Headscale tailnet, private registry with a login), CraftPanel without Docker: a private image starts only after approval; UDP and TCP answer at the addresses Orbit names; the secret is gone from CraftPanel afterwards; backup and restore; a declined change changes nothing; update under the same tag, going back, and an update that spoils its data undone with the data intact; the application runs on while CraftPanel is off and while Orbit's control plane hangs, without a false alarm; live log, readings, MariaDB template, removal without leftovers.
+- ✅ The runtime bundle is the same as in 1.5.0, so the update doesn't stop Minecraft servers.
+- 🟡 Not covered: a platform on other machines over HTTPS with its own CA, web pages with Orbit's certificates, several nodes, registries of real providers, days of use.
+
 ## Applications (2026-12-30)
 
 Optional hosting of containers next to the game servers (Linux, off by default); design in [architecture/applications.md](architecture/applications.md). Released in 1.5.0.
