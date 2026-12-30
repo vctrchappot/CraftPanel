@@ -68,7 +68,7 @@ export function NotificationSettings() {
             <Field label="SMTP server" htmlFor="smtp-host">
               <Input id="smtp-host" value={email.host} onChange={(e) => setEmail({ host: e.target.value.trim() })} placeholder="smtp.example.com" autoComplete="off" />
             </Field>
-            <div className="grid grid-cols-[1fr_6rem] gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
               <Field label="Encryption" htmlFor="smtp-sec">
                 <NativeSelect id="smtp-sec" value={email.security} onChange={(e) => setEmail({ security: e.target.value as EmailSettings["security"], port: PORTS[e.target.value as EmailSettings["security"]] })}>
                   <option value="starttls">STARTTLS</option>

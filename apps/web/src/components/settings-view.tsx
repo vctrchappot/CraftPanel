@@ -56,13 +56,13 @@ export function SettingsView() {
       <Tabs key={params.get("tab") ?? "account"} defaultValue={params.get("tab") ?? "account"} className="grid gap-6 lg:grid-cols-[180px_minmax(0,1fr)] lg:gap-8">
         <TabsList
           indicatorClassName="bg-muted shadow-none"
-          className="flex h-auto min-w-0 justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] lg:sticky lg:top-6 lg:flex-col lg:items-stretch lg:self-start lg:overflow-visible [&::-webkit-scrollbar]:hidden"
+          className="flex h-auto min-w-0 justify-start gap-1 rounded-none bg-transparent p-0 pointer-coarse:h-auto lg:sticky lg:top-6 lg:flex-col lg:items-stretch lg:self-start lg:overflow-visible"
         >
           {sections.map(([value, label]) => (
             <TabsTrigger
               key={value}
               value={value}
-              className="h-auto shrink-0 justify-start px-2.5 py-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[state=active]:font-medium data-[state=active]:hover:bg-transparent"
+              className="h-auto justify-start px-2.5 py-1.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground data-[state=active]:font-medium data-[state=active]:hover:bg-transparent"
             >
               {label}
             </TabsTrigger>
@@ -261,7 +261,7 @@ function AuditLog() {
   if (q.error) return <Callout variant="danger">{errorMessage(q.error)}</Callout>;
   return (
     <Panel className="overflow-x-auto">
-      <table className="w-full min-w-[720px] text-[13px]">
+      <table className="cp-table w-full min-w-[720px] text-[13px]">
         <thead>
           <tr className="border-b border-border text-left text-xs text-muted-foreground">
             <th className="px-4 py-2 font-medium">Time</th>
@@ -336,7 +336,7 @@ function About() {
       )}
       {s.data && (
         <Section title="About">
-          <dl className="grid grid-cols-[160px_1fr] gap-y-2 text-[13px]">
+          <dl className="grid grid-cols-[160px_minmax(0,1fr)] gap-y-2 text-[13px]">
             <dt className="text-muted-foreground">Version</dt>
             <dd>CraftPanel {s.data.version}</dd>
             <dt className="text-muted-foreground">Platform</dt>

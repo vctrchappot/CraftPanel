@@ -58,7 +58,7 @@ function List() {
         <EmptyState icon={<AppWindow />} title="No applications yet" description="Start with a database for your plugins, or bring any program as a container image." action={create} />
       ) : (
         <Panel className="overflow-x-auto">
-          <table className="w-full min-w-[560px] text-[13px]">
+          <table className="cp-table w-full min-w-[560px] text-[13px]">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Name</th>
@@ -87,7 +87,7 @@ function List() {
                         {a.updateAvailable && <Badge variant="outline">Update</Badge>}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-mono tabular-nums">{ports.map(portText).join(", ") || "—"}</td>
+                    <td data-label="Port" className="px-4 py-3 font-mono tabular-nums">{ports.map(portText).join(", ") || "—"}</td>
                     <td className="px-4 py-3 text-muted-foreground">{ports.length ? EXPOSURE_LABEL[ports.some((p) => p.exposure === "network") ? "network" : "local"] : "—"}</td>
                   </tr>
                 );

@@ -474,7 +474,7 @@ function VpsForm({ config, onDone, cancel }: { config: VpsSettings | null; onDon
         save.mutate();
       }}
     >
-      <div className="grid gap-4 sm:grid-cols-[1fr_7rem]">
+      <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_7rem]">
         <Field label="Address of the server" htmlFor={`${id}h`}>
           <Input id={`${id}h`} required value={f.host} onChange={(e) => setF({ ...f, host: e.target.value })} placeholder="203.0.113.10" className="font-mono" />
         </Field>

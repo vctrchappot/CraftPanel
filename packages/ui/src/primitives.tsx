@@ -20,12 +20,13 @@ export const buttonVariants = cva(
         link: "text-foreground underline-offset-4 hover:underline px-0",
       },
       size: {
-        default: "h-9 px-3.5",
-        sm: "h-8 px-2.5 text-[13px]",
-        xs: "h-7 px-2 text-xs",
-        lg: "h-10 px-5",
-        icon: "size-9",
-        "icon-sm": "size-8",
+        // A finger needs more room than a mouse pointer.
+        default: "h-9 px-3.5 pointer-coarse:h-10",
+        sm: "h-8 px-2.5 text-[13px] pointer-coarse:h-9",
+        xs: "h-7 px-2 text-xs pointer-coarse:h-8",
+        lg: "h-10 px-5 pointer-coarse:h-11",
+        icon: "size-9 pointer-coarse:size-10",
+        "icon-sm": "size-8 pointer-coarse:size-9",
       },
     },
     defaultVariants: { variant: "default", size: "default" },
@@ -58,7 +59,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
   <input
     ref={ref}
     className={cn(
-      "flex h-9 w-full min-w-0 rounded-md border border-border bg-surface px-3 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground/70 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 file:border-0 file:bg-transparent file:text-sm file:font-medium",
+      "flex h-9 w-full min-w-0 pointer-coarse:h-10 rounded-md border border-border bg-surface px-3 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground/70 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 file:border-0 file:bg-transparent file:text-sm file:font-medium",
       className,
     )}
     {...props}
@@ -86,7 +87,7 @@ export const NativeSelect = React.forwardRef<HTMLSelectElement, React.SelectHTML
     ref={ref}
     style={{ backgroundImage: CHEVRON, ...style }}
     className={cn(
-      "h-9 w-full appearance-none rounded-md border border-border bg-surface bg-[length:16px] bg-[right_0.6rem_center] bg-no-repeat pl-3 pr-8 text-sm text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50",
+      "h-9 w-full min-w-0 appearance-none pointer-coarse:h-10 rounded-md border border-border bg-surface bg-[length:16px] bg-[right_0.6rem_center] bg-no-repeat pl-3 pr-8 text-sm text-foreground shadow-xs outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:opacity-50",
       className,
     )}
     {...props}
@@ -105,7 +106,7 @@ export const Switch = React.forwardRef<React.ElementRef<typeof SwitchPrimitive.R
   <SwitchPrimitive.Root
     ref={ref}
     className={cn(
-      "peer inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-foreground data-[state=unchecked]:bg-border",
+      "peer relative after:absolute after:-inset-2.5 after:content-[''] inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-foreground data-[state=unchecked]:bg-border",
       className,
     )}
     {...props}
@@ -154,7 +155,7 @@ export function Tooltip({ content, children, side = "top" }: { content: React.Re
     <TooltipPrimitive.Root delayDuration={300}>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Content side={side} sideOffset={6} className="z-50 max-w-xs rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-md animate-in fade-in-0 zoom-in-95">
+        <TooltipPrimitive.Content side={side} sideOffset={6} collisionPadding={8} className="z-50 max-w-[min(20rem,calc(100vw-1rem))] rounded-md bg-foreground px-2 py-1 text-xs text-background shadow-md animate-in fade-in-0 zoom-in-95">
           {content}
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>

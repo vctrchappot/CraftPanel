@@ -49,7 +49,7 @@ export function ServersView() {
         />
       ) : (
         <Panel className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-[13px]">
+          <table className="cp-table w-full min-w-[640px] text-[13px]">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="px-4 py-2.5 font-medium">Name</th>
@@ -85,10 +85,10 @@ export function ServersView() {
                   <td className="px-4 py-3 text-muted-foreground">
                     {softwareLabel(s.software)} {s.mcVersion}
                   </td>
-                  <td className="px-4 py-3 tabular-nums">{s.status === "running" ? `${s.playersOnline} / ${s.maxPlayers}` : "—"}</td>
-                  <td className="px-4 py-3 tabular-nums">{s.port}</td>
-                  <td className="px-4 py-3 tabular-nums">{(s.memoryMb / 1024).toFixed(1)} GB</td>
-                  <td className="px-4 py-3 tabular-nums text-muted-foreground">{s.startedAt ? formatDuration(Date.now() - s.startedAt) : "—"}</td>
+                  <td data-label="Players" className="px-4 py-3 tabular-nums">{s.status === "running" ? `${s.playersOnline} / ${s.maxPlayers}` : "—"}</td>
+                  <td data-label="Port" className="px-4 py-3 tabular-nums">{s.port}</td>
+                  <td data-label="Memory" className="px-4 py-3 tabular-nums">{(s.memoryMb / 1024).toFixed(1)} GB</td>
+                  <td data-label="Uptime" className="px-4 py-3 tabular-nums text-muted-foreground">{s.startedAt ? formatDuration(Date.now() - s.startedAt) : "—"}</td>
                 </tr>
               ))}
             </tbody>

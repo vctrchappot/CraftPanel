@@ -17,6 +17,7 @@ import {
   Progress,
   Skeleton,
   cn,
+  useCurrentInRow,
 } from "@craftpanel/ui";
 import { SOFTWARE_INFO, softwareLabel, type ServerDetail } from "@craftpanel/shared";
 import { api, downloadUrl } from "@/lib/api";
@@ -79,21 +80,22 @@ export function ServerWorkspace() {
 function ReadyWorkspace({ server: s, tab, stream }: { server: ServerDetail; tab: TabId; stream: Stream }) {
   const id = s.id;
   const map = useMap(s);
+  const row = useCurrentInRow<HTMLElement>(tab);
   return (
     <ServerScope serverId={s.id}>
       <div className="space-y-6">
         <Header server={s} />
         <Banners server={s} stream={stream} />
         {/* The baseline is an inset shadow, not a border: tabs overlapping a border would overflow
-            vertically, and overflow-x-auto makes that overflow scrollable. */}
-        <nav className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto overflow-y-hidden px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Server sections">
+            vertically, and a row that scrolls sideways makes that overflow scrollable. */}
+        <nav ref={row} className="cp-swipe relative -mx-1 flex gap-1 px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Server sections">
           {TABS.filter(([t]) => visible(t, SOFTWARE_INFO[s.software].proxy) && (t !== "map" || map.data?.pageReady)).map(([t, label]) => (
             <Link
               key={t}
               href={`/server/?id=${id}${t === "overview" ? "" : `&tab=${t}`}`}
               scroll={false}
               className={cn(
-                "relative whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "relative shrink-0 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 tab === t ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
               )}
               aria-current={tab === t ? "page" : undefined}
@@ -137,7 +139,7 @@ function Header({ server: s }: { server: ServerDetail }) {
         <ServerIcon server={s} size={56} className="mt-0.5" />
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="truncate text-2xl font-medium tracking-tight">{s.name}</h1>
+            <h1 className="line-clamp-2 text-2xl [overflow-wrap:anywhere] sm:line-clamp-1 font-medium tracking-tight">{s.name}</h1>
             <StatusBadge status={s.status} />
           </div>
           <p className="text-[13px] text-muted-foreground">

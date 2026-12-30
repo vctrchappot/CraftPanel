@@ -79,7 +79,7 @@ export function UsersAdmin() {
                 const grants = Object.entries(u.serverRoles);
                 return (
                   <li key={u.id} className="flex flex-wrap items-center gap-4 px-4 py-3 text-[13px]">
-                    <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="min-w-0 basis-full space-y-0.5 sm:flex-1 sm:basis-0">
                       <div className="flex flex-wrap items-center gap-2 font-medium">
                         {u.username}
                         {me && <Badge>You</Badge>}
@@ -103,7 +103,7 @@ export function UsersAdmin() {
                         {" · "}last sign-in {timeAgo(u.lastLoginAt)}
                       </div>
                     </div>
-                    <span className="w-28 text-[13px]">{ROLE_LABELS[u.role]}</span>
+                    <span className="mr-auto w-28 text-[13px]">{ROLE_LABELS[u.role]}</span>
                     <Button size="xs" variant="secondary" onClick={() => setEditing(u)}>
                       Access
                     </Button>

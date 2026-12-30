@@ -56,7 +56,7 @@ export function BackupTable({ backups, loading, showServer, serverStatus }: { ba
 
   return (
     <Panel className="overflow-x-auto">
-      <table className="w-full min-w-[640px] text-[13px]">
+      <table className="cp-table w-full min-w-[640px] text-[13px]">
         <thead>
           <tr className="border-b border-border text-left text-xs text-muted-foreground">
             {showServer && <th className="px-4 py-2.5 font-medium">Server</th>}
@@ -105,7 +105,7 @@ export function BackupTable({ backups, loading, showServer, serverStatus }: { ba
                   )}
                   {b.status === "failed" && b.error && <p className="mt-1 max-w-xs text-xs text-destructive">{b.error}</p>}
                 </td>
-                <td className="px-2 py-2 text-right">
+                <td className="cp-row-actions px-2 py-2 text-right">
                   {b.status === "completed" && (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>

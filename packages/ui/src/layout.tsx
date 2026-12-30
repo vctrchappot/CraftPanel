@@ -6,10 +6,10 @@ export function PageHeader({ title, description, actions, className }: { title: 
   return (
     <div className={cn("flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between", className)}>
       <div className="min-w-0 space-y-1">
-        <h1 className="truncate text-2xl font-medium tracking-tight">{title}</h1>
+        <h1 className="text-2xl [overflow-wrap:anywhere] sm:truncate font-medium tracking-tight">{title}</h1>
         {description && <div className="text-sm text-muted-foreground">{description}</div>}
       </div>
-      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 sm:shrink-0">{actions}</div>}
     </div>
   );
 }
@@ -19,12 +19,12 @@ export function Section({ title, description, actions, children, className }: { 
   return (
     <section className={cn("space-y-4", className)}>
       {(title || actions) && (
-        <div className="flex items-end justify-between gap-4">
-          <div className="space-y-0.5">
+        <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-3 sm:flex-nowrap">
+          <div className="min-w-0 space-y-0.5">
             {title && <h2 className="text-sm font-medium">{title}</h2>}
             {description && <div className="text-[13px] text-muted-foreground">{description}</div>}
           </div>
-          {actions && <div className="flex items-center gap-2">{actions}</div>}
+          {actions && <div className="flex max-w-full flex-wrap items-center gap-2 sm:shrink-0 sm:flex-nowrap">{actions}</div>}
         </div>
       )}
       {children}
@@ -38,7 +38,7 @@ export function Panel({ className, ...props }: React.HTMLAttributes<HTMLDivEleme
 
 export function EmptyState({ icon, title, description, action, className }: { icon?: React.ReactNode; title: string; description?: React.ReactNode; action?: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-6 py-14 text-center", className)}>
+    <div className={cn("flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border px-4 py-10 sm:px-6 sm:py-14 text-center", className)}>
       {icon && <div className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground [&_svg]:size-5">{icon}</div>}
       <div className="space-y-1">
         <div className="text-sm font-medium">{title}</div>

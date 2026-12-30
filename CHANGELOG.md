@@ -6,6 +6,10 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+### Fixed
+- The dashboard on phones: no page is wider than the screen any more (Settings, the server pages and the overview could be), and every tab can be reached; rows of tabs are swiped and keep the open one in sight. Tables such as servers, backups, files and the audit log are shown as compact rows with their menu always visible. iPhones no longer zoom in when you tap a field, and buttons, menus and switches are large enough for a finger. Dialogs, menus and the navigation also fit in landscape.
+- An application's history could keep showing "Setting up" for a change that had already been undone, until the page was opened again.
+
 ## 1.5.0 – 2026-12-30
 
 ### Added

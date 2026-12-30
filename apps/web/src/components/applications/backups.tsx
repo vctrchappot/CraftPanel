@@ -34,7 +34,7 @@ export function ApplicationBackupTable({ backups, showApplication }: { backups: 
   const remove = useAction((id: string) => api.del(`/api/application-backups/${id}`), { success: "Backup deleted", invalidate: inv });
   return (
     <Panel className="overflow-x-auto">
-      <table className="w-full min-w-[520px] text-[13px]">
+      <table className="cp-table w-full min-w-[520px] text-[13px]">
         <thead>
           <tr className="border-b border-border text-left text-xs text-muted-foreground">
             {showApplication && <th className="px-4 py-2.5 font-medium">Application</th>}
@@ -56,7 +56,7 @@ export function ApplicationBackupTable({ backups, showApplication }: { backups: 
                 {b.status === "completed" ? <Badge variant="success"><CheckCircle2 /> Complete</Badge> : b.status === "failed" ? <Badge variant="danger">Failed</Badge> : <Badge>Working…</Badge>}
                 {b.error && <p className="mt-1 max-w-xs text-xs text-destructive">{b.error}</p>}
               </td>
-              <td className="px-2 py-2 text-right">
+              <td className="cp-row-actions px-2 py-2 text-right">
                 {b.status !== "running" && (canDelete || (canRestore && b.status === "completed")) && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>

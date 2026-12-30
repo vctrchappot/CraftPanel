@@ -256,7 +256,7 @@ function ScheduleEditor({ target, draft, onClose }: { target: Target; draft: Dra
           <div className="space-y-2">
             <div role="group" aria-label="Schedule presets" className="flex flex-wrap gap-1.5">
               {PRESETS.map((p) => (
-                <ChoiceCard key={p.cron} selected={d.cron === p.cron} onClick={() => set("cron", p.cron)} className="px-2.5 py-1 text-xs">
+                <ChoiceCard key={p.cron} selected={d.cron === p.cron} onClick={() => set("cron", p.cron)} className="px-2.5 py-1 text-xs pointer-coarse:py-2.5">
                   {p.label}
                 </ChoiceCard>
               ))}
