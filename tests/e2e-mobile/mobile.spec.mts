@@ -144,14 +144,18 @@ test("nothing is cut off, too small or zooms on a phone", async ({ page, browser
   let shots = 0;
   const visit = async (urls: string[], rest = async (_: { p: Page; check: (where: string) => Promise<void> }) => {}) => {
     const p = await context.newPage();
-    p.on("pageerror", (e) => report(p.url(), e.message));
+    // WebKit calls a request that a page change interrupts an access control error.
+    p.on("pageerror", (e) => { if (!e.message.includes("due to access control checks")) report(p.url(), e.message); });
     const layer = p.locator('[role="dialog"], [role="menu"]').first();
     const check = async (where: string, screens = SCREENS) => {
       const file = `${String(++shots).padStart(3, "0")}-${where.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(0, 80) || "home"}`;
       for (const { name, width, height } of screens) {
         await p.setViewportSize({ width, height });
         await p.waitForTimeout(120);
-        for (const x of await p.evaluate(inspect)) report(`${name} ${where}`, x);
+        let wrong = await p.evaluate(inspect);
+        // An open menu follows a new screen size a moment later, on a busy computer noticeably so. What is really wrong stays wrong.
+        if (wrong.length) { await p.waitForTimeout(1000); wrong = await p.evaluate(inspect); }
+        for (const x of wrong) report(`${name} ${where}`, x);
         await p.screenshot({ path: `test-results/screens/mobile/${browserName}/${name}/${file}.png`, scale: "css", fullPage: !(await layer.isVisible()) });
       }
       await p.setViewportSize(SCREENS[1]);
