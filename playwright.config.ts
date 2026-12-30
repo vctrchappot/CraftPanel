@@ -14,7 +14,7 @@ export default defineConfig({
     testDir: "tests/e2e-applications",
     projects: [{ name: "setup", testMatch: "setup.ts" }, { name: "applications", testMatch: "*.spec.ts", dependencies: ["setup"] }],
   } : {}),
-  outputDir: "test-results/playwright",
+  outputDir: process.env.E2E_APPLICATIONS ? "test-results/playwright-applications" : "test-results/playwright",
   timeout: 15 * 60 * 1000,
   expect: { timeout: 15_000 },
   fullyParallel: !!process.env.E2E_APPLICATIONS,

@@ -51,7 +51,7 @@ try {
   await c.call("POST", `/api/applications/${app.id}/restart`);
   await c.start(server.id);
   await c.command(server.id, "lp listgroups");
-  await log(/- keepers/, "the stored group");
+  await log(/- +keepers/, "the stored group");
   await c.stop(server.id);
   console.log(`PASS LuckPerms on Paper ${version} keeps its data in the hosted MariaDB`);
 } finally { await c.call("DELETE", `/api/applications/${app.id}?backup=0`); }
