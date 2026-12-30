@@ -6,6 +6,8 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+## 1.6.1 – 2026-12-30
+
 ### Fixed
 - Notifications in the dashboard and the page of a shared world map used the system's font instead of CraftPanel's.
 
