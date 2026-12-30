@@ -6,6 +6,8 @@ All notable changes to CraftPanel, in the style of [Keep a Changelog](https://ke
 
 ## Unreleased
 
+## 1.6.2 – 2026-12-30
+
 ### Fixed
 - The AI assistant no longer misreads times and sizes (a server that had just started could be "up for 4.5 hours"), answers "what runs here?" with all servers and applications even while one server is open, reads current numbers before it explains lag, and doesn't ask again after you declined a change.
 - Long thoughts of the assistant no longer fill the panel: a few lines are shown and fade out, and **Show all** opens the rest.
