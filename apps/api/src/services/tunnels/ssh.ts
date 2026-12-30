@@ -280,7 +280,7 @@ export function explainSsh(provider: SshProvider, output: string[], error: strin
   return { message: `${provider === "vps" ? "Your server" : SSH_LABELS[provider]} could not be reached${reason ? `: ${reason}` : ""}`, hint: provider === "vps" ? "Check its address and SSH port." : "Some networks block outgoing SSH." };
 }
 
-function canConnect(host: string, port: number): Promise<boolean> {
+export function canConnect(host: string, port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const s = net.connect({ host, port });
     const done = (ok: boolean) => { s.destroy(); resolve(ok); };

@@ -71,15 +71,30 @@ export function AutomationTab({ server: s }: { server: ServerDetail }) {
   return (
     <div className="space-y-10">
       <RulesSection server={s} />
-      <ScheduledTasks server={s} />
+      <ScheduledTasks target={{ serverId: s.id }} />
     </div>
   );
 }
 
-function ScheduledTasks({ server: s }: { server: ServerDetail }) {
-  const key = ["schedules", s.id];
-  const q = useQuery({ queryKey: key, queryFn: () => api.get<ScheduleInfo[]>(`/api/schedules?serverId=${s.id}`) });
-  const canManage = useCan("schedule.manage");
+/** What an application can do on a schedule; the rest is about Minecraft. */
+const APPLICATION_ACTIONS: typeof ACTIONS = [
+  { value: "backup", label: "Back up", help: "Create a backup of the stored data. The application stops for a moment. Retention settings apply." },
+  { value: "restart", label: "Restart", help: "Stop the application and start it again." },
+  { value: "start", label: "Start", help: "Start the application if it is stopped." },
+  { value: "stop", label: "Stop", help: "Stop the application." },
+];
+
+type Target = { serverId: string } | { applicationId: string; storage: boolean };
+const isApplication = (t: Target): t is Extract<Target, { applicationId: string }> => "applicationId" in t;
+const actionsFor = (t: Target) => (isApplication(t) ? APPLICATION_ACTIONS.filter((a) => a.value !== "backup" || t.storage) : ACTIONS);
+
+/** Tasks of one server or one application. */
+export function ScheduledTasks({ target }: { target: Target }) {
+  const id = isApplication(target) ? target.applicationId : target.serverId;
+  const key = ["schedules", id];
+  const q = useQuery({ queryKey: key, queryFn: () => api.get<ScheduleInfo[]>(`/api/schedules?${isApplication(target) ? "applicationId" : "serverId"}=${id}`) });
+  const fresh: Draft = isApplication(target) && !target.storage ? { ...emptyDraft, name: "Nightly restart", action: "restart" } : emptyDraft;
+  const canManage = useCan(isApplication(target) ? "application.configure" : "schedule.manage");
   const [draft, setDraft] = React.useState<Draft | null>(null);
   const [deleting, setDeleting] = React.useState<ScheduleInfo | null>(null);
   const [historyFor, setHistoryFor] = React.useState<ScheduleInfo | null>(null);
@@ -94,7 +109,7 @@ function ScheduledTasks({ server: s }: { server: ServerDetail }) {
       description="Schedules run in this machine's local time while CraftPanel is running. Each task runs at most once per scheduled minute, even across restarts."
       actions={
         canManage && (
-          <Button size="sm" onClick={() => setDraft({ ...emptyDraft })}>
+          <Button size="sm" onClick={() => setDraft({ ...fresh })}>
             <Plus /> New task
           </Button>
         )
@@ -103,7 +118,7 @@ function ScheduledTasks({ server: s }: { server: ServerDetail }) {
       {q.isLoading ? (
         <Skeleton className="h-32 rounded-lg" />
       ) : !q.data?.length ? (
-        <EmptyState icon={<CalendarClock />} title="No scheduled tasks" description="Automate backups, restarts, announcements and maintenance." />
+        <EmptyState icon={<CalendarClock />} title="No scheduled tasks" description={isApplication(target) ? "Automate backups and restarts." : "Automate backups, restarts, announcements and maintenance."} />
       ) : (
         <Panel>
           <ul className="divide-y divide-border">
@@ -164,14 +179,14 @@ function ScheduledTasks({ server: s }: { server: ServerDetail }) {
           </ul>
         </Panel>
       )}
-      {draft && <ScheduleEditor serverId={s.id} draft={draft} onClose={() => setDraft(null)} />}
+      {draft && <ScheduleEditor target={target} draft={draft} onClose={() => setDraft(null)} />}
       <RunHistory schedule={historyFor} onClose={() => setHistoryFor(null)} />
       <ConfirmDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)} title={`Delete "${deleting?.name}"?`} destructive confirmLabel="Delete" onConfirm={() => del.mutateAsync(deleting!.id)} />
     </Section>
   );
 }
 
-function ScheduleEditor({ serverId, draft, onClose }: { serverId: string; draft: Draft; onClose: () => void }) {
+function ScheduleEditor({ target, draft, onClose }: { target: Target; draft: Draft; onClose: () => void }) {
   const [d, setD] = React.useState(draft);
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setD((p) => ({ ...p, [k]: v }));
   const preview = useQuery({ queryKey: ["cron-preview", d.cron], queryFn: () => api.get<{ error: string | null; next: number[] }>(`/api/schedules/preview?cron=${encodeURIComponent(d.cron)}`), enabled: !!d.cron.trim() });
@@ -182,13 +197,14 @@ function ScheduleEditor({ serverId, draft, onClose }: { serverId: string; draft:
       if (d.action === "command") payload.command = d.command;
       if (d.action === "prune-backups") payload.keep = d.keep;
       if (d.action === "cleanup-logs") payload.olderThanDays = d.olderThanDays;
-      if (d.action === "restart") payload.warnSeconds = d.warnSeconds;
-      const body = { serverId, name: d.name, cron: d.cron, action: d.action, enabled: d.enabled, payload };
+      if (d.action === "restart" && !isApplication(target)) payload.warnSeconds = d.warnSeconds;
+      const body = { ...(isApplication(target) ? { serverId: null, applicationId: target.applicationId } : { serverId: target.serverId }), name: d.name, cron: d.cron, action: d.action, enabled: d.enabled, payload };
       return d.id ? api.put(`/api/schedules/${d.id}`, body) : api.post("/api/schedules", body);
     },
-    { success: "Schedule saved", invalidate: [["schedules", serverId]], onSuccess: onClose },
+    { success: "Schedule saved", invalidate: [["schedules", isApplication(target) ? target.applicationId : target.serverId]], onSuccess: onClose },
   );
-  const action = ACTIONS.find((a) => a.value === d.action)!;
+  const actions = actionsFor(target);
+  const action = actions.find((a) => a.value === d.action) ?? ACTIONS.find((a) => a.value === d.action)!;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -199,7 +215,7 @@ function ScheduleEditor({ serverId, draft, onClose }: { serverId: string; draft:
         </Field>
         <Field label="Action" htmlFor="saction" help={action.help}>
           <NativeSelect id="saction" value={d.action} onChange={(e) => set("action", e.target.value as ScheduleAction)}>
-            {ACTIONS.map((a) => (
+            {actions.map((a) => (
               <option key={a.value} value={a.value}>
                 {a.label}
               </option>
@@ -216,7 +232,7 @@ function ScheduleEditor({ serverId, draft, onClose }: { serverId: string; draft:
             <Input id="scmd" value={d.command} onChange={(e) => set("command", e.target.value)} className="font-mono" maxLength={1000} />
           </Field>
         )}
-        {d.action === "restart" && (
+        {d.action === "restart" && !isApplication(target) && (
           <Field label="Warning before restart (seconds)" htmlFor="swarn">
             <Input id="swarn" type="number" min={0} max={600} value={d.warnSeconds} onChange={(e) => set("warnSeconds", Number(e.target.value))} />
           </Field>

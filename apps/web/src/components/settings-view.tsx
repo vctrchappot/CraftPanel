@@ -35,6 +35,7 @@ import { UsersAdmin } from "./users-admin";
 import { NotificationSettings } from "./notifications-settings";
 import { AssistantSettingsSection } from "./assistant-settings";
 import { AppBackups } from "./app-backups";
+import { ApplicationSettings } from "./applications/settings-section";
 
 export function SettingsView() {
   const params = useSearchParams();
@@ -42,7 +43,7 @@ export function SettingsView() {
   const canAudit = useCan("audit.view");
   const sections: [string, string][] = [
     ["account", "Account"],
-    ...(canOwner ? ([["users", "Users"], ["backups", "Backups"], ["access", "Remote access"], ["network", "Dynamic DNS"], ["notifications", "Notifications"], ["assistant", "AI assistant"]] as [string, string][]) : []),
+    ...(canOwner ? ([["users", "Users"], ["backups", "Backups"], ["access", "Remote access"], ["network", "Dynamic DNS"], ["applications", "Applications"], ["notifications", "Notifications"], ["assistant", "AI assistant"]] as [string, string][]) : []),
     ["java", "Java"],
     ...(canAudit ? ([["audit", "Audit log"]] as [string, string][]) : []),
     ["about", "Security & about"],
@@ -74,6 +75,7 @@ export function SettingsView() {
         <TabsContent value="backups" className="min-w-0">{canOwner && <div className="max-w-2xl space-y-8"><BackupSettings /><AppBackups /></div>}</TabsContent>
         <TabsContent value="access">{canOwner && <RemoteAccess />}</TabsContent>
         <TabsContent value="network">{canOwner && <DdnsSettings />}</TabsContent>
+        <TabsContent value="applications" className="min-w-0">{canOwner && <ApplicationSettings />}</TabsContent>
         <TabsContent value="notifications">{canOwner && <NotificationSettings />}</TabsContent>
         <TabsContent value="assistant">{canOwner && <AssistantSettingsSection />}</TabsContent>
         <TabsContent value="java">

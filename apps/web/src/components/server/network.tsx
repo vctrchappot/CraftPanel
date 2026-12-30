@@ -11,7 +11,7 @@ import { connectEntries, type ConnectionAddresses } from "@/lib/network";
 import { useAction } from "@/lib/queries";
 import { OutsideCheck } from "./outside-check";
 import { InternetAccess } from "./tunnels";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 
 interface NetworkInfo {
   mode: "lan" | "wan";

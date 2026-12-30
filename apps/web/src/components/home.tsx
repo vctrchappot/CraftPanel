@@ -13,6 +13,7 @@ import { StatusBadge } from "./status";
 import { ServerIcon } from "./server-icon";
 import { EventList } from "./activity";
 import { HostMonitoringSection } from "./host-monitoring";
+import { ApplicationsRow } from "./applications/list";
 
 export interface SystemInfo {
   version: string;
@@ -147,6 +148,8 @@ export function HomeView() {
           />
         )}
       </Section>
+
+      <ApplicationsRow />
 
       <HostMonitoringSection system={s} />
 

@@ -1,4 +1,5 @@
 import fsp from "node:fs/promises";
+import crypto from "node:crypto";
 import path from "node:path";
 import { openDatabase, runMigrations, sql, users } from "@craftpanel/database";
 import { LocalAgent, type RuntimeAgent } from "@craftpanel/server-runtime";
@@ -27,10 +28,18 @@ import { AssistantService } from "./services/assistant/service";
 import { MapService } from "./services/map";
 import { TunnelService, type TunnelOverrides } from "./services/tunnels/index";
 import { SetupRestoreService } from "./services/setup-restore";
+import { DockerEngine, EngineClient, type ContainerEngine } from "@craftpanel/containers";
+import { ApplicationService } from "./services/applications/service";
+import { ApplicationBackups } from "./services/applications/backups";
+import { ApplicationMonitor } from "./services/applications/monitor";
+import { ApplicationTunnels } from "./services/applications/tunnels";
+import { SecretBox } from "./services/applications/secrets";
+import { PortRegistry } from "./services/ports";
+import { DEFAULT_CONTAINERS_SOCKET } from "./config";
 import { recoverSetupRestores } from "./setup-restore-transaction";
 
 /** Wire up persistence, runtime and services. Does not start listening. */
-export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch; tunnels?: TunnelOverrides } = {}): Promise<AppContext> {
+export async function createContext(config: AppConfig, opts: { migrationsFolder?: string; installRoot?: string; agent?: RuntimeAgent; assistantFetch?: typeof fetch; tunnels?: TunnelOverrides; engine?: ContainerEngine; applications?: { settleMs?: number; pollMs?: number } } = {}): Promise<AppContext> {
   const L = config.layout;
   for (const dir of [L.root, L.servers, L.backups, L.java, L.cache, L.logs, L.tmp]) await fsp.mkdir(dir, { recursive: true });
   await recoverSetupRestores(L);
@@ -55,13 +64,21 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
   const servers = new ServerService(db, agent, hub, activity, java, config, settings, jobs, runtimeAccess(opts.installRoot, agent));
   servers.hooks.deleted.push((id) => jobs.forgetServer(id));
   const backups = new BackupService(db, servers, hub, activity, settings, config, jobs);
-  const appBackups = new AppBackupService(database, servers, backups, activity, settings, config, jobs);
-  const schedules = new ScheduleService(db, servers, backups, activity, settings, appBackups);
+  const c = config.containers ?? { service: DEFAULT_CONTAINERS_SOCKET };
+  const engine = opts.engine ?? ("docker" in c ? new DockerEngine({ socket: c.docker, cli: c.cli, instance: `dev-${crypto.createHash("sha256").update(L.root).digest("hex").slice(0, 12)}` }) : new EngineClient(c.service));
+  const ports = new PortRegistry(db, config.port);
+  servers.hooks.portOwner.push((port) => ports.applicationOn(port));
+  const applications = new ApplicationService(db, engine, hub, activity, settings, jobs, ports, new SecretBox(L.root), opts.applications);
+  const applicationBackups = new ApplicationBackups(db, applications, settings, config);
+  const applicationMonitor = new ApplicationMonitor(db, applications, engine, hub);
+  const appBackups = new AppBackupService(database, servers, backups, activity, settings, config, jobs, { service: applications, backups: applicationBackups });
+  const schedules = new ScheduleService(db, servers, backups, activity, settings, appBackups, { service: applications, backups: applicationBackups });
   const game = new GameService(db, servers, activity, config);
   const pregen = new PregenService(servers, game);
   const maps = new MapService(servers, game, settings, activity);
   const proxies = new ProxyService(servers, game, activity);
   const tunnels = new TunnelService({ db, servers, proxies, game, settings, activity, dataDir: L.root }, opts.tunnels);
+  const applicationTunnels = new ApplicationTunnels(db, applications, tunnels, settings, path.join(L.root, "tunnels"), opts.tunnels);
   const notifications = new NotificationService(settings, updates);
   const monitoring = new MonitoringService(db, servers, L.root);
   const rules = new RuleService(db, servers, backups, maps, notifications, activity, monitoring);
@@ -78,7 +95,7 @@ export async function createContext(config: AppConfig, opts: { migrationsFolder?
     await fsp.writeFile(tokenFile, setupToken + "\n", { mode: 0o600 });
   } else await fsp.rm(tokenFile, { force: true });
 
-  const ctx = { config, database, agent, hub, sessions, activity, servers, backups, appBackups, schedules, rules, monitoring, jobs, game, pregen, maps, proxies, tunnels, settings, updates, notifications, java, assistant, setupToken } as AppContext;
+  const ctx = { config, database, agent, hub, sessions, activity, servers, backups, appBackups, schedules, rules, monitoring, applications, applicationBackups, applicationMonitor, applicationTunnels, jobs, game, pregen, maps, proxies, tunnels, settings, updates, notifications, java, assistant, setupToken } as AppContext;
   ctx.setup = new SetupRestoreService(ctx, opts.migrationsFolder);
   return ctx;
 }

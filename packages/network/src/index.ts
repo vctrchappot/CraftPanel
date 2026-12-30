@@ -1,3 +1,4 @@
+import dgram from "node:dgram";
 import os from "node:os";
 import net from "node:net";
 import type { NetworkAddressKind } from "@craftpanel/shared";
@@ -254,6 +255,15 @@ export function isPortAvailable(port: number, host = "0.0.0.0"): Promise<boolean
     srv.unref();
     srv.once("error", () => resolve(false));
     srv.listen({ port, host, exclusive: true }, () => srv.close(() => resolve(true)));
+  });
+}
+
+/** True when a UDP port can be bound on the given host. */
+export function isUdpPortAvailable(port: number, host = "0.0.0.0"): Promise<boolean> {
+  return new Promise((resolve) => {
+    const s = dgram.createSocket("udp4");
+    s.once("error", () => { s.close(); resolve(false); });
+    s.bind({ port, address: host, exclusive: true }, () => s.close(() => resolve(true)));
   });
 }
 

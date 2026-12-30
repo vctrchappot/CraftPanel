@@ -24,6 +24,7 @@ export interface JobHandle {
 export interface JobSpec {
   kind: JobKind;
   serverId: string | null;
+  applicationId?: string | null;
   title: string;
   actor: Actor;
   /** The interrupted job this run continues (given to `JobRecovery.resume`), instead of a new one. */
@@ -46,6 +47,7 @@ export const toJobInfo = (r: JobRow): JobInfo => ({
   id: r.id,
   kind: r.kind as JobKind,
   serverId: r.serverId,
+  applicationId: r.applicationId,
   title: r.title,
   actor: r.actor,
   state: r.state,
@@ -60,7 +62,7 @@ export const toJobInfo = (r: JobRow): JobInfo => ({
 });
 
 /**
- * Records long operations (installs, backups, restores, application backups) as jobs: dashboards see their
+ * Records long operations (installs, backups, restores, CraftPanel backups) as jobs: dashboards see their
  * stage and progress live, the list shows how they ended, and a job that was running when the dashboard stopped
  * is resumed if its kind allows it, or marked interrupted with what to do.
  */
@@ -86,7 +88,7 @@ export class JobService {
     const resumed = spec.resume;
     const info: JobInfo = resumed
       ? { ...resumed, title: spec.title, state: "running", stage: "Resuming after a restart", percent: null, error: null, hint: null, attempt: resumed.attempt + 1, updatedAt: now, finishedAt: null }
-      : { id: crypto.randomUUID(), kind: spec.kind, serverId: spec.serverId, title: spec.title, actor: spec.actor.username, state: "running", stage: null, percent: null, error: null, hint: null, attempt: 1, startedAt: now, updatedAt: now, finishedAt: null };
+      : { id: crypto.randomUUID(), kind: spec.kind, serverId: spec.serverId, applicationId: spec.applicationId ?? null, title: spec.title, actor: spec.actor.username, state: "running", stage: null, percent: null, error: null, hint: null, attempt: 1, startedAt: now, updatedAt: now, finishedAt: null };
     if (resumed) await this.db.update(jobs).set(this.columns(info)).where(eq(jobs.id, info.id));
     else await this.db.insert(jobs).values(this.columns(info));
     const entry = { info, sentAt: now, savedAt: now, pending: null as NodeJS.Timeout | null };
@@ -137,13 +139,13 @@ export class JobService {
   }
 
   private columns(i: JobInfo) {
-    return { id: i.id, kind: i.kind, serverId: i.serverId, title: i.title, actor: i.actor, state: i.state, stage: i.stage, percent: i.percent, error: i.error, hint: i.hint, attempt: i.attempt, startedAt: i.startedAt, updatedAt: i.updatedAt, finishedAt: i.finishedAt };
+    return { id: i.id, kind: i.kind, serverId: i.serverId, applicationId: i.applicationId, title: i.title, actor: i.actor, state: i.state, stage: i.stage, percent: i.percent, error: i.error, hint: i.hint, attempt: i.attempt, startedAt: i.startedAt, updatedAt: i.updatedAt, finishedAt: i.finishedAt };
   }
 
-  /** Server jobs go to everyone who sees the server; application jobs only to owners. */
+  /** Server and application jobs go to everyone who sees the server or application; jobs of CraftPanel itself only to owners. */
   private send(job: JobInfo) {
     const msg = { type: "job" as const, serverId: job.serverId, job: { ...job } };
-    if (job.serverId) this.hub.broadcast(msg);
+    if (job.serverId || job.applicationId) this.hub.broadcast(msg);
     else this.hub.toOwners(msg);
   }
 
@@ -176,12 +178,14 @@ export class JobService {
 
   /**
    * Running jobs first, then the newest. `onlyServers` limits a user who sees only some servers; `app` adds
-   * application-wide jobs (owners).
+   * jobs of CraftPanel itself (owners), `applications` those of hosted applications.
    */
-  async list(opts: { serverId?: string; onlyServers: string[] | null; app: boolean; limit?: number }): Promise<JobInfo[]> {
+  async list(opts: { serverId?: string; applicationId?: string; onlyServers: string[] | null; app: boolean; applications?: boolean; limit?: number }): Promise<JobInfo[]> {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const servers = opts.onlyServers ? (opts.onlyServers.length ? inArray(jobs.serverId, opts.onlyServers) : eq(jobs.serverId, "")) : isNotNull(jobs.serverId);
-    const scope = opts.serverId ? eq(jobs.serverId, opts.serverId) : opts.app ? or(servers, isNull(jobs.serverId)) : servers;
+    const scope = opts.serverId ? eq(jobs.serverId, opts.serverId)
+      : opts.applicationId ? eq(jobs.applicationId, opts.applicationId)
+      : or(servers, opts.app ? and(isNull(jobs.serverId), isNull(jobs.applicationId)) : undefined, opts.applications ? isNotNull(jobs.applicationId) : undefined);
     const running = await this.db.select().from(jobs).where(and(scope, eq(jobs.state, "running"))).orderBy(desc(jobs.startedAt));
     const done = await this.db.select().from(jobs).where(and(scope, ne(jobs.state, "running"))).orderBy(desc(jobs.startedAt)).limit(limit);
     return [...running, ...done].slice(0, Math.max(limit, running.length)).map((r) => {
@@ -199,6 +203,10 @@ export class JobService {
 
   async forgetServer(serverId: string) {
     await this.db.delete(jobs).where(and(eq(jobs.serverId, serverId), ne(jobs.state, "running")));
+  }
+
+  async forgetApplication(applicationId: string) {
+    await this.db.delete(jobs).where(and(eq(jobs.applicationId, applicationId), ne(jobs.state, "running")));
   }
 
   async prune(now = this.now()) {

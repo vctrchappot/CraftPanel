@@ -1,3 +1,4 @@
+import type { ApplicationLogLine, ApplicationMetrics, ApplicationSummary } from "./applications";
 import type { EffectiveLimits } from "./limits";
 import type { Access, Role, ServerRole, ServerScope } from "./roles";
 import type { ServerSoftware } from "./software";
@@ -218,7 +219,10 @@ export interface InstallProgress {
 }
 
 /** Long operations the dashboard tracks as jobs (apps/api/src/services/jobs.ts). */
-export const JOB_KINDS = ["server.install", "server.backup", "server.restore", "app.backup"] as const;
+export const JOB_KINDS = [
+  "server.install", "server.backup", "server.restore", "app.backup",
+  "application.deploy", "application.update", "application.backup", "application.restore",
+] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 /** `interrupted`: the dashboard stopped while the job ran and it could not be resumed. */
 export type JobState = "running" | "succeeded" | "failed" | "interrupted";
@@ -226,8 +230,10 @@ export type JobState = "running" | "succeeded" | "failed" | "interrupted";
 export interface JobInfo {
   id: string;
   kind: JobKind;
-  /** null for application-wide jobs (application backups), which only owners see. */
+  /** null together with `applicationId` for jobs of CraftPanel itself (CraftPanel backups), which only owners see. */
   serverId: string | null;
+  /** The hosted application the job works on (Applications section). */
+  applicationId: string | null;
   title: string;
   actor: string | null;
   state: JobState;
@@ -254,6 +260,11 @@ export type WsServerMessage =
   | { type: "backup"; serverId: string; backupId: string; status: string; percent?: number | null; message?: string }
   | { type: "event"; event: ActivityEvent }
   | { type: "job"; serverId: string | null; job: JobInfo }
+  /** Hosted applications: only for users who see them all (`application.view`). */
+  | { type: "application"; application: ApplicationSummary }
+  | { type: "application-removed"; applicationId: string }
+  | { type: "application-logs"; applicationId: string; lines: ApplicationLogLine[]; replay?: boolean }
+  | { type: "application-metrics"; applicationId: string; metrics: ApplicationMetrics }
   | { type: "error"; message: string }
   /** A conversation with the AI assistant changed (sent only to the user it belongs to). */
   | { type: "assistant"; conversation: AssistantConversationView };
@@ -263,12 +274,17 @@ export type WsClientMessage =
   | { type: "subscribe"; serverId: string }
   | { type: "unsubscribe"; serverId: string }
   | { type: "command"; serverId: string; command: string }
+  | { type: "application-subscribe"; applicationId: string }
+  | { type: "application-unsubscribe"; applicationId: string }
   | { type: "ping" };
 
 export interface ActivityEvent {
   id: number;
   serverId: string | null;
   serverName?: string | null;
+  /** Set for events of a hosted application. */
+  applicationId?: string | null;
+  applicationName?: string | null;
   kind: string;
   level: "info" | "warn" | "error";
   message: string;
@@ -383,6 +399,8 @@ export interface WorldInfo {
 export interface ScheduleInfo {
   id: string;
   serverId: string | null;
+  /** Set for tasks of a hosted application. */
+  applicationId: string | null;
   name: string;
   cron: string;
   action: ScheduleAction;

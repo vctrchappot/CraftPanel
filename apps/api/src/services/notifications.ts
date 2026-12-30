@@ -18,6 +18,10 @@ const EVENT_CATEGORY: Record<string, NotificationCategory> = {
   "server.wake_failed": "server",
   "ddns.failed": "schedule",
   "tunnel.failed": "server",
+  "application.failed": "server",
+  "application.unhealthy": "server",
+  "application.deploy_failed": "server",
+  "application.backup_failed": "backup",
   "craftpanel.updated": "update",
   "craftpanel.update_failed": "update",
 };
@@ -30,12 +34,16 @@ const TITLES: Record<string, string> = {
   "server.restart_failed": "Restart failed",
   "server.install_failed": "Installation failed",
   "backup.failed": "Backup failed",
-  "app-backup.failed": "Application backup failed",
+  "app-backup.failed": "CraftPanel backup failed",
   "schedule.error": "Scheduled task failed",
   "rule.failed": "Rule failed",
   "server.wake_failed": "Sleeping server could not wake up",
   "ddns.failed": "Dynamic DNS update failed",
   "tunnel.failed": "Internet tunnel failed",
+  "application.failed": "Application stopped unexpectedly",
+  "application.unhealthy": "Application is unhealthy",
+  "application.deploy_failed": "Application change failed",
+  "application.backup_failed": "Application backup failed",
   "craftpanel.updated": "CraftPanel updated",
   "craftpanel.update_failed": "CraftPanel update failed",
 };
@@ -92,7 +100,7 @@ export class NotificationService {
     if (!category) return;
     const s = await this.settings.get();
     if (!s.notifyEvents.includes(category) || !this.configured(s)) return;
-    const key = `${event.kind}:${event.serverId ?? ""}`;
+    const key = `${event.kind}:${event.serverId ?? event.applicationId ?? ""}`;
     const now = Date.now();
     if (now - (this.recent.get(key) ?? 0) < REPEAT_WINDOW_MS) return;
     this.recent.set(key, now);

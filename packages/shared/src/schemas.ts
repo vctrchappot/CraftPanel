@@ -186,6 +186,7 @@ export const backupCreateSchema = z.object({ note: z.string().max(200).optional(
 
 export const scheduleSchema = z.object({
   serverId: z.string().nullable().optional(),
+  applicationId: z.string().nullable().optional(),
   name: z.string().trim().min(1).max(64),
   cron: z.string().trim().min(1).max(120),
   action: z.enum(["start", "restart", "stop", "backup", "application-backup", "announce", "command", "prune-backups", "cleanup-logs"]),

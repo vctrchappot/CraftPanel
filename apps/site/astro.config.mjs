@@ -45,6 +45,7 @@ export default defineConfig({
             { slug: "docs/guides/performance" },
             { slug: "docs/guides/velocity" },
             { slug: "docs/guides/networking" },
+            { slug: "docs/guides/applications" },
           ],
         },
         {

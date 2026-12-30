@@ -7,7 +7,7 @@ import { Badge, Button, Callout, Field, NativeSelect, Panel, Section, Skeleton, 
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/queries";
 import { useSystem } from "./home";
-import { CopyButton } from "./server/workspace";
+import { CopyButton } from "./copy-button";
 
 type Policy = "local" | "private" | "any";
 

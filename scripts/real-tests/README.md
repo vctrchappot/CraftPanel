@@ -170,6 +170,18 @@ wsl --unregister craftpanel-reboot
 
 Run the `node` commands from the checkout (`/mnt/c/...`). Generate fixtures with `installer-fixtures.mjs` as above. `prepare` installs the instance and two real Paper 1.21.4 servers, one with auto-start and one without. It connects a player, flushes a gold block and then places a diamond block without a save. `verify` checks for a new systemd boot (PID 1 start time; WSL journal boot IDs follow the shared kernel). It checks the journal since preparation for a runtime stop without SIGKILL or stop timeout and the previous Minecraft logs for a graceful stop and world save. It also checks that both units are enabled, only the auto-start server is running again, a player can join, and both blocks still exist. It then uninstalls the instance and writes `host-reboot-evidence.json`. A WSL distro poweroff is a full systemd shutdown and boot, not a kernel or firmware reboot.
 
+## Applications (Docker)
+
+```bash
+export CRAFTPANEL_DOCKER_SOCKET=/var/run/docker.sock   # Node 24: the scenarios read the templates' TypeScript
+scripts/real-tests/run.sh 19710 "$TMPDIR/cp-apps" applications.mjs [mariadb,postgres,redis,uptime-kuma,luanti,updates]
+scripts/real-tests/run.sh 19712 "$TMPDIR/cp-lp" applications-luckperms.mjs
+node scripts/real-tests/installer-fixtures.mjs test-results/applications craftpanel-ops-app
+sudo node scripts/real-tests/applications-service.mjs test-results/applications craftpanel-ops-app 19711
+```
+
+The first speaks every template's own protocol, then publishes a newer and a broken image under one tag in a throwaway registry and checks the update, the way back and the data. The second runs Paper with LuckPerms on a hosted MariaDB. The third does the first through an installed service and adds who may reach Docker, updates, failed updates, switching off and uninstalling.
+
 ## Conventions
 
 - Ports: don't use 8080/25565 or anything a real instance on the machine uses. Pick e.g. 8130+ for the API and 25820+ for Minecraft.

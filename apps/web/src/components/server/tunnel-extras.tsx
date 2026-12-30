@@ -8,7 +8,7 @@ import { api } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction } from "@/lib/queries";
 import { AddressBox, Code, Ext, StatusLine, ToggleButton, TryAgain, tunnelKeys, useTunnelToggle } from "./tunnel-parts";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 
 /** Players' real addresses through playit.gg and Pinggy, so IP bans work. */
 export function RealAddresses({ server: s, t }: { server: ServerDetail; t: ServerTunnels }) {

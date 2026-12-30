@@ -1,0 +1,119 @@
+---
+title: Applications
+description: Run a database, a bot, a status page or another game's server next to your Minecraft servers.
+sidebar:
+  order: 11
+---
+
+import { Aside, Steps } from "@astrojs/starlight/components";
+
+Plugins often need something beside the server: LuckPerms wants a database, a network shares data through Redis, players look at a status page. With **Applications**, CraftPanel runs these from ready-made container images, with the same backups, updates, logs and history as your servers.
+
+<Aside type="note">
+Applications come with the first release after 1.4.0.
+</Aside>
+
+The section is optional and off by default. Minecraft servers never run in containers and don't need Docker.
+
+<Aside type="caution" title="An image is a program you trust">
+Containers limit what a program can do, but they share the system's kernel and can reach your home network. Use images from publishers you trust, as you would with plugins.
+</Aside>
+
+## Switching it on
+
+You need the Linux installation of CraftPanel (x64 or ARM64) and [Docker Engine](https://docs.docker.com/engine/install/) 25 or newer with the Compose plugin. Windows and macOS installations can't host applications yet.
+
+<Steps>
+
+1. Add the container service. The dashboard restarts; your Minecraft servers keep running:
+
+   ```bash
+   sudo /opt/craftpanel/update.sh --with-applications
+   ```
+
+2. As an Owner, open **Settings → Applications** and switch it on. The page shows whether Docker answers and what to do if it doesn't.
+
+</Steps>
+
+Later updates keep the choice. `sudo /opt/craftpanel/update.sh --without-applications` removes the service again: applications are stopped, their data stays in Docker. The switch in the settings only hides the section and closes its internet access; applications keep running.
+
+## Creating an application
+
+- **Template:** MariaDB, PostgreSQL, Redis, Uptime Kuma and Luanti need only a few answers. Passwords are generated.
+- **Image:** enter a name such as `nginx:1.29-alpine`. CraftPanel reads the image's ports, folders and variables and fills in the form.
+- **Compose:** paste a Compose file. CraftPanel shows what it understood and names the line of everything it can't use. It doesn't build images, read other files or allow privileged containers.
+
+For private images, an Owner stores the registry's sign-in under **Settings → Applications**.
+
+### Example: LuckPerms with MariaDB
+
+<Steps>
+
+1. Create an application from the **MariaDB** template.
+2. When it runs, its overview shows address, database, user and password to copy.
+3. Put them into `plugins/LuckPerms/config.yml` of your server:
+
+   ```yaml
+   storage-method: MariaDB
+   data:
+     address: 127.0.0.1:3306
+     database: minecraft
+     username: minecraft
+     password: 'the password from the overview'
+   ```
+
+4. Restart the server.
+
+</Steps>
+
+## Who can reach it
+
+Every port has one setting:
+
+| Setting | Reachable from |
+| --- | --- |
+| **Only the application itself** | Its own services |
+| **This computer** | Programs on this machine, such as your Minecraft servers. Right for databases |
+| **Network** | Every device in your network |
+
+<Aside type="caution">
+Docker opens published ports past firewalls such as `ufw`. "Network" therefore means the whole network, whatever `ufw` says.
+</Aside>
+
+For friends outside, the **Network** tab opens a port through your router (UPnP, TCP and UDP) or through your own relay server (TCP), or notes the address of a reverse proxy you run. Never put a database on the internet.
+
+## Passwords and tokens
+
+Store them as **secret values** instead of plain variables. They are encrypted, and only people who may change the application can reveal them; each time is recorded in the audit log.
+
+## Limits
+
+An application gets 512 MB of memory and 512 processes unless you choose otherwise. On a Raspberry Pi, memory limits need `cgroup_enable=memory` in `/boot/firmware/cmdline.txt`; **Settings → Applications** says when limits don't work.
+
+## Updates
+
+CraftPanel looks for new versions of an image twice a day and shows when there is one; it never installs them by itself. **Update** makes a backup, starts the new version and waits until it runs. If it doesn't, the old version returns together with the data from before.
+
+An update follows the image's tag: `mariadb:11.8` gets fixes for 11.8, not MariaDB 12. To move to another version, change the image under **Settings**.
+
+## Backups
+
+A backup contains the application's data and settings; its secret values are encrypted and can be read only by this installation. The application stops briefly for it, because copying a running database can leave a broken copy. Schedule backups under **Automation**, restore them under **Backups**; a restore that fails leaves the current data as it was.
+
+A [CraftPanel backup](/docs/guides/worlds-and-backups/#backing-up-craftpanel-itself) includes your applications too. Secret values travel only in a backup with a passphrase; otherwise you enter them again after a restore.
+
+Deleting an application deletes its data. A backup beforehand is selected by default.
+
+## Folders of this computer
+
+Applications keep their data in Docker's own storage. If one needs a folder of the computer, the administrator must allow it in `/etc/craftpanel/containers.env`:
+
+```bash
+CRAFTPANEL_CONTAINERS_HOST_FOLDERS=/srv/media:/srv/shared
+```
+
+Apply it with `sudo systemctl restart craftpanel-containers`. Everyone who may create applications can then use these folders, so never allow system folders or CraftPanel's own data.
+
+## Roles
+
+Viewers see applications, Operators start, stop and back them up and read logs, Administrators create, change, restore and delete them. Users limited to selected servers don't see applications.

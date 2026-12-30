@@ -1,0 +1,169 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ArrowUpCircle, ExternalLink, Loader2, Play, RotateCw, Square } from "lucide-react";
+import { Button, Callout, ConfirmDialog, EmptyState, Progress, Skeleton, cn } from "@craftpanel/ui";
+import type { ApplicationDetail, JobInfo } from "@craftpanel/shared";
+import { api } from "@/lib/api";
+import { useCan } from "@/lib/auth";
+import { useAction, useApplication, useApplicationLifecycle, useApplicationsState } from "@/lib/queries";
+import { useApplicationStream, type ApplicationStream } from "@/lib/realtime";
+import { ApplicationBadge } from "../status";
+import { jobsKey } from "../jobs";
+import { ScheduledTasks } from "../server/automation";
+import { ApplicationsGate } from "./list";
+import { ApplicationIcon, EngineProblem, webAddress } from "./parts";
+import { OverviewTab } from "./overview";
+import { LogsTab } from "./logs";
+import { NetworkTab } from "./network";
+import { BackupsTab } from "./backups";
+import { SettingsTab } from "./settings";
+
+export function ApplicationWorkspace() {
+  return <ApplicationsGate><Workspace /></ApplicationsGate>;
+}
+
+function Workspace() {
+  const params = useSearchParams();
+  const id = params.get("id");
+  const application = useApplication(id);
+  const stream = useApplicationStream(id);
+  const back = <Link href="/applications/" className="text-sm underline">Back to applications</Link>;
+  if (!id) return <EmptyState title="No application selected" action={back} />;
+  if (application.isLoading) return <Skeleton className="h-40 rounded-lg" />;
+  if (!application.data) return <EmptyState title="Application not found" description="It may have been deleted." action={back} />;
+  return <Ready application={application.data} tab={params.get("tab") ?? "overview"} stream={stream} />;
+}
+
+/** Only tabs this application has a use for and this user may open. */
+function useTabs(a: ApplicationDetail): [string, string][] {
+  const logs = useCan("application.logs");
+  const expose = useCan("application.expose");
+  const configure = useCan("application.configure");
+  const tabs: [string, string, boolean][] = [
+    ["overview", "Overview", true],
+    ["logs", "Logs", logs],
+    ["network", "Network", a.capabilities.network && expose],
+    ["backups", "Backups", a.capabilities.storage],
+    ["automation", "Automation", true],
+    ["settings", "Settings", configure],
+  ];
+  return tabs.filter((t) => t[2]).map(([id, label]) => [id, label]);
+}
+
+function Ready({ application: a, tab: wanted, stream }: { application: ApplicationDetail; tab: string; stream: ApplicationStream }) {
+  const tabs = useTabs(a);
+  const tab = tabs.some(([t]) => t === wanted) ? wanted : "overview";
+  return (
+    <div className="space-y-6">
+      <Header application={a} />
+      <Banners application={a} />
+      <nav className="scrollbar-thin -mx-1 flex gap-1 overflow-x-auto overflow-y-hidden px-1 shadow-[inset_0_-1px_0_var(--color-border)]" aria-label="Application sections">
+        {tabs.map(([t, label]) => (
+          <Link
+            key={t}
+            href={`/application/?id=${a.id}${t === "overview" ? "" : `&tab=${t}`}`}
+            scroll={false}
+            className={cn(
+              "relative whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              tab === t ? "border-foreground text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+            )}
+            aria-current={tab === t ? "page" : undefined}
+          >
+            {label}
+          </Link>
+        ))}
+      </nav>
+      <div>
+        {tab === "overview" && <OverviewTab application={a} stream={stream} />}
+        {tab === "logs" && <LogsTab application={a} stream={stream} />}
+        {tab === "network" && <NetworkTab application={a} />}
+        {tab === "backups" && <BackupsTab application={a} />}
+        {tab === "automation" && <ScheduledTasks target={{ applicationId: a.id, storage: a.capabilities.storage }} />}
+        {tab === "settings" && <SettingsTab key={a.id} application={a} />}
+      </div>
+    </div>
+  );
+}
+
+function Header({ application: a }: { application: ApplicationDetail }) {
+  const life = useApplicationLifecycle(a.id);
+  const canControl = useCan("application.control");
+  const up = ["running", "unhealthy", "starting"].includes(a.status);
+  const pages = a.ports.map((p) => ({ port: p, url: webAddress(p) })).filter((x) => x.url && up);
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div className="flex min-w-0 items-start gap-4">
+        <ApplicationIcon blueprint={a.blueprint} size={56} className="mt-0.5" />
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="truncate text-2xl font-medium tracking-tight">{a.name}</h1>
+            <ApplicationBadge status={a.status} />
+          </div>
+          <p className="break-words text-[13px] text-muted-foreground">
+            {a.images[0]}{a.images.length > 1 && ` + ${a.images.length - 1} more`}{a.statusDetail && ` · ${a.capabilities.services && a.statusService ? `${a.statusService}: ` : ""}${a.statusDetail}`}
+          </p>
+          {a.description && <p className="line-clamp-2 max-w-2xl whitespace-pre-line text-[13px] text-muted-foreground">{a.description}</p>}
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {pages.slice(0, 1).map(({ port, url }) => (
+          <Button key={port.host} asChild variant="secondary">
+            <a href={url!} target="_blank" rel="noreferrer"><ExternalLink /> Open</a>
+          </Button>
+        ))}
+        {canControl && (
+          <>
+            {(a.status === "stopped" || a.status === "failed") && <Button onClick={() => life.start.mutate()} loading={life.start.isPending}><Play /> Start</Button>}
+            {up && <Button variant="secondary" onClick={() => life.restart.mutate()} loading={life.restart.isPending}><RotateCw /> Restart</Button>}
+            {(up || (a.status === "failed" && a.desiredRunning && a.services.some((s) => s.state !== "missing"))) && <Button variant="secondary" onClick={() => life.stop.mutate()} loading={life.stop.isPending}><Square /> Stop</Button>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Banners({ application: a }: { application: ApplicationDetail }) {
+  const state = useApplicationsState();
+  const canConfigure = useCan("application.configure");
+  const [confirm, setConfirm] = React.useState(false);
+  const jobs = useQuery({ queryKey: jobsKey(a.id), queryFn: () => api.get<JobInfo[]>(`/api/jobs?limit=50&applicationId=${a.id}`) });
+  const job = jobs.data?.find((j) => j.state === "running");
+  const update = useAction(() => api.post(`/api/applications/${a.id}/update`), { invalidate: [["application", a.id]] });
+  return (
+    <div className="space-y-3 empty:hidden">
+      <EngineProblem state={state.data} />
+      {job && (
+        <Callout icon={<Loader2 className="animate-spin" />} title={job.title}>
+          <p className="break-words">{job.stage ?? "Starting"}</p>
+          <Progress value={job.percent} className="mt-2 w-full max-w-md" />
+        </Callout>
+      )}
+      {!job && a.lastError && (
+        <Callout variant="danger" icon={<AlertTriangle />} title={a.status === "running" ? "The last change was undone" : "Something went wrong"}>
+          <p className="break-words">{a.lastError}</p>
+        </Callout>
+      )}
+      {!job && a.updateAvailable && (
+        <Callout icon={<ArrowUpCircle />} title="An update is available">
+          The images of this application have a newer version.
+          {canConfigure && <Button size="xs" variant="secondary" className="ml-2" disabled={!["running", "unhealthy"].includes(a.status)} onClick={() => setConfirm(true)}>Update…</Button>}
+        </Callout>
+      )}
+      <ConfirmDialog
+        open={confirm}
+        onOpenChange={setConfirm}
+        title={`Update ${a.name}?`}
+        description={`The application is unavailable for a moment. ${a.capabilities.storage ? "Its data is backed up first. " : ""}If the new version doesn't start properly, the previous one comes back${a.capabilities.storage ? " with the data it had" : ""}.`}
+        confirmLabel="Update"
+        onConfirm={() => update.mutateAsync()}
+      >
+        <ul className="space-y-1 text-[13px]">{a.images.map((i) => <li key={i} className="break-all font-mono text-muted-foreground">{i}</li>)}</ul>
+      </ConfirmDialog>
+    </div>
+  );
+}

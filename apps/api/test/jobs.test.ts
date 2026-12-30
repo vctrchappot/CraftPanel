@@ -89,18 +89,18 @@ describe("jobs", () => {
 
   it("sends application jobs to owners only and lists them only for owners", async () => {
     sent.length = 0;
-    await ctx.jobs.run({ kind: "app.backup", serverId: null, title: "Application backup", actor: system }, async () => undefined);
+    await ctx.jobs.run({ kind: "app.backup", serverId: null, title: "CraftPanel backup", actor: system }, async () => undefined);
     expect(sent.length).toBeGreaterThan(0);
     expect(sent.every((s) => s.to === "owners")).toBe(true);
-    expect(await listed(owner)).toContain("Application backup");
-    expect(await listed(admin)).not.toContain("Application backup");
+    expect(await listed(owner)).toContain("CraftPanel backup");
+    expect(await listed(admin)).not.toContain("CraftPanel backup");
     expect(await listed(admin)).toContain("Restore Beta");
     expect(await listed(limited)).toEqual(["Back up Alpha"]);
     // A server the user may not see is not found, like everywhere else.
     expect((await call(limited, "GET", `/api/jobs?serverId=${b}`)).statusCode).toBe(404);
     const appJob = (await ctx.jobs.list({ onlyServers: null, app: true })).find((j) => j.kind === "app.backup")!;
     expect((await call(admin, "GET", `/api/jobs/${appJob.id}`)).statusCode).toBe(404);
-    expect((await call(owner, "GET", `/api/jobs/${appJob.id}`)).json()).toMatchObject({ title: "Application backup", state: "succeeded" });
+    expect((await call(owner, "GET", `/api/jobs/${appJob.id}`)).json()).toMatchObject({ title: "CraftPanel backup", state: "succeeded" });
   });
 
   it("resumes an interrupted installation once, then marks it interrupted", async () => {
@@ -132,7 +132,7 @@ describe("jobs", () => {
     install.mockRestore();
   });
 
-  it("marks interrupted backups, restores and application backups with what to do and cleans up after them", async () => {
+  it("marks interrupted backups, restores and CraftPanel backups with what to do and cleans up after them", async () => {
     const backup = await stale({});
     const restore = await stale({ kind: "server.restore", serverId: b });
     const appBackup = await stale({ kind: "app.backup", serverId: null });
@@ -148,7 +148,7 @@ describe("jobs", () => {
     await fsp.access(finished);
     expect(await row(backup)).toMatchObject({ state: "interrupted", error: "CraftPanel stopped while this was running", hint: expect.stringContaining("Start the backup again") });
     expect((await row(restore)).hint).toContain("pre-restore");
-    expect((await row(appBackup)).hint).toContain("Create the application backup again");
+    expect((await row(appBackup)).hint).toContain("Create the CraftPanel backup again");
     await expect(fsp.access(path.join(ctx.config.layout.tmp, "app-backup-0123456789ab"))).rejects.toThrow();
   });
 

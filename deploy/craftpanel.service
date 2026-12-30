@@ -18,6 +18,8 @@ Environment=CRAFTPANEL_DATA_DIR=/var/lib/craftpanel
 # Use "proxy" behind an HTTPS reverse proxy on this machine, or "local" for SSH-tunnel access.
 Environment=CRAFTPANEL_PROFILE=lan
 Environment=CRAFTPANEL_PORT=8080
+# Applications (optional): where craftpanel-containers.service answers. The dashboard itself never reaches Docker.
+Environment=CRAFTPANEL_CONTAINERS_SOCKET=/run/craftpanel-containers/control.sock
 EnvironmentFile=-/etc/craftpanel/craftpanel.env
 # Only the dashboard stops here. The runtime owns Minecraft in a separate cgroup.
 KillSignal=SIGTERM

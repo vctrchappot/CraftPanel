@@ -12,7 +12,7 @@ import { buildApp } from "../src/app";
 import type { AppContext } from "../src/context";
 import { importApplicationBackup } from "../src/app-restore";
 
-describe("scheduled application backups", () => {
+describe("scheduled CraftPanel backups", () => {
   let root: string;
   let ctx: AppContext;
   let app: FastifyInstance;
@@ -34,7 +34,7 @@ describe("scheduled application backups", () => {
   });
   afterAll(async () => { ctx?.schedules.stop(); await app?.close(); ctx?.database.close(); await fs.rm(root, { recursive: true, force: true }); });
 
-  it("restricts every operation, including changing a server schedule into an application backup, to the owner", async () => {
+  it("restricts every operation, including changing a server schedule into a CraftPanel backup, to the owner", async () => {
     const created = await call("owner", "POST", "/api/schedules", input());
     expect(created.statusCode).toBe(200);
     const id = created.json().id;
@@ -77,7 +77,7 @@ describe("scheduled application backups", () => {
     const restoredDb = new DatabaseSync(imported.database, { readOnly: true });
     try {
       expect(restoredDb.prepare("SELECT COUNT(*) AS n FROM schedule_runs WHERE status = 'running'").get()).toEqual({ n: 0 });
-      expect(restoredDb.prepare("SELECT COUNT(*) AS n FROM schedule_runs WHERE output = 'Interrupted by application backup import'").get()).toEqual({ n: 1 });
+      expect(restoredDb.prepare("SELECT COUNT(*) AS n FROM schedule_runs WHERE output = 'Interrupted by CraftPanel backup import'").get()).toEqual({ n: 1 });
     } finally { restoredDb.close(); }
     const before = files.map((b) => b.filename).sort();
     const blocked = path.join(root, "blocked");

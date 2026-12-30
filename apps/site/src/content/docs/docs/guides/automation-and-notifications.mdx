@@ -23,15 +23,15 @@ Presets cover common schedules: every day at 04:00, every 6 hours, every hour, e
 
 Each task runs at most once per minute and never overlaps itself, even if the previous run is still going.
 
-### Automatic application backups
+### Automatic CraftPanel backups
 
-Owners can schedule a backup of **all of CraftPanel** under **Settings → Backups → Application backup → Add schedule**. Choose a preset or a cron expression, whether to include every server's files and worlds, and how many backups to keep (7 by default). The schedule runs in this computer's local time while the dashboard is running; missed runs are not caught up.
+Owners can schedule a backup of **all of CraftPanel** under **Settings → Backups → CraftPanel backup → Add schedule**. Choose a preset or a cron expression, whether to include every server's files and worlds, and how many backups to keep (7 by default). The schedule runs in this computer's local time while the dashboard is running; missed runs are not caught up.
 
-After a successful backup, only older files from that schedule are removed. Manual application backups and files from other schedules stay. Disabling or deleting a schedule keeps its existing files. Use **Run now** to try it and **Run history** to check the result. A run is skipped if another application backup is already running.
+After a successful backup, only older files from that schedule are removed. Manual CraftPanel backups and files from other schedules stay. Disabling or deleting a schedule keeps its existing files. Use **Run now** to try it and **Run history** to check the result. A run is skipped if another CraftPanel backup is already running.
 
-The schedule can also include **earlier server backups** and **encrypt with a passphrase**. The passphrase is kept in a private file on this host so automatic runs can use it; it is excluded from the database and application backups. Keep another copy separately. After restoring on a new host, encrypted schedules are paused: edit them, enter their passphrase again and enable them. Leaving the passphrase blank while editing on the original host keeps its stored value. Losing the passphrase means encrypted archives cannot be restored.
+The schedule can also include **earlier server backups** and **encrypt with a passphrase**. The passphrase is kept in a private file on this host so automatic runs can use it; it is excluded from the database and CraftPanel backups. Keep another copy separately. After restoring on a new host, encrypted schedules are paused: edit them, enter their passphrase again and enable them. Leaving the passphrase blank while editing on the original host keeps its stored value. Losing the passphrase means encrypted archives cannot be restored.
 
-Enable **Backups** under **Settings → Notifications** for application backup failure alerts. These archives contain account data and secrets, so store them privately and copy them to another disk or computer. See [moving CraftPanel](/docs/administration/maintenance/#moving-craftpanel-to-another-computer) to restore one.
+Enable **Backups** under **Settings → Notifications** for CraftPanel backup failure alerts. These archives contain account data and secrets, so store them privately and copy them to another disk or computer. See [moving CraftPanel](/docs/administration/maintenance/#moving-craftpanel-to-another-computer) to restore one.
 
 ## Rules
 

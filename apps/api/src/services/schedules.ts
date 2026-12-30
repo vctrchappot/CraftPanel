@@ -9,6 +9,8 @@ import type { BackupService } from "./backups";
 import type { ServerService } from "./servers";
 import type { SettingsService } from "./settings";
 import type { AppBackupService } from "./app-backup";
+import type { ApplicationBackups } from "./applications/backups";
+import type { ApplicationService } from "./applications/service";
 
 type Row = typeof schedules.$inferSelect;
 const SCHEDULER_ACTOR: Actor = { id: null, username: "scheduler" };
@@ -25,6 +27,7 @@ export class ScheduleService {
     private activity: ActivityService,
     private settings: SettingsService,
     private appBackups: AppBackupService,
+    private applications: { service: ApplicationService; backups: ApplicationBackups },
   ) {
     this.scheduler = new Scheduler(
       (id) => this.fire(id),
@@ -36,6 +39,7 @@ export class ScheduleService {
     return {
       id: r.id,
       serverId: r.serverId,
+      applicationId: r.applicationId,
       name: r.name,
       cron: r.cron,
       action: r.action as ScheduleInfo["action"],
@@ -75,8 +79,12 @@ export class ScheduleService {
     const err = validateCron(input.cron);
     if (err) throw badRequest(`Invalid schedule: ${err}`);
     const serverActions = ["start", "restart", "stop", "backup", "announce", "command", "prune-backups", "cleanup-logs"];
+    if (input.applicationId) {
+      if (input.serverId || !["start", "stop", "restart", "backup"].includes(input.action)) throw badRequest("Applications can be started, stopped, restarted and backed up on a schedule");
+      return;
+    }
     if (serverActions.includes(input.action) && !input.serverId) throw badRequest("This action needs a server");
-    if (input.action === "application-backup" && input.serverId) throw badRequest("An application backup must be a global schedule");
+    if (input.action === "application-backup" && input.serverId) throw badRequest("A CraftPanel backup must be a global schedule");
     if (input.backupPassphrase && (input.action !== "application-backup" || !input.payload.encrypted)) throw badRequest("A backup passphrase needs an encrypted application-backup schedule");
     if (input.action === "announce" && !input.payload.message?.trim()) throw badRequest("Announcement text is required");
     if (input.action === "command" && !input.payload.command?.trim()) throw badRequest("Command is required");
@@ -87,6 +95,7 @@ export class ScheduleService {
   async create(input: z.output<typeof scheduleSchema>, actor: Actor) {
     this.validate(input);
     if (input.serverId) await this.servers.row(input.serverId);
+    if (input.applicationId) await this.applications.service.row(input.applicationId);
     const id = crypto.randomUUID();
     if (input.action === "application-backup" && input.payload.encrypted) {
       if (input.enabled && !input.backupPassphrase) throw badRequest("Enter a passphrase to encrypt this backup schedule");
@@ -94,7 +103,7 @@ export class ScheduleService {
     }
     const [row] = await this.db
       .insert(schedules)
-      .values({ id, serverId: input.serverId ?? null, name: input.name, cron: input.cron, action: input.action, payload: JSON.stringify(input.payload), enabled: input.enabled, createdAt: Date.now() })
+      .values({ id, serverId: input.serverId ?? null, applicationId: input.applicationId ?? null, name: input.name, cron: input.cron, action: input.action, payload: JSON.stringify(input.payload), enabled: input.enabled, createdAt: Date.now() })
       .returning();
     if (row.enabled) this.scheduler.register(id, row.cron);
     await this.activity.audit(actor, "schedule.create", id, { name: input.name, action: input.action, cron: input.cron });
@@ -109,9 +118,10 @@ export class ScheduleService {
       if (input.backupPassphrase) await this.appBackups.passphrases.set(id, input.backupPassphrase);
     }
     if (input.serverId) await this.servers.row(input.serverId);
+    if (input.applicationId) await this.applications.service.row(input.applicationId);
     const [row] = await this.db
       .update(schedules)
-      .set({ name: input.name, cron: input.cron, action: input.action, payload: JSON.stringify(input.payload), enabled: input.enabled, serverId: input.serverId ?? null })
+      .set({ name: input.name, cron: input.cron, action: input.action, payload: JSON.stringify(input.payload), enabled: input.enabled, serverId: input.serverId ?? null, applicationId: input.applicationId ?? null })
       .where(eq(schedules.id, id))
       .returning();
     if (!row) throw notFound("Schedule");
@@ -196,16 +206,18 @@ export class ScheduleService {
     await this.activity.event(row.serverId, `schedule.${status}`, `Scheduled task "${row.name}": ${status}${status !== "success" ? ` — ${output}` : ""}`, {
       level: status === "failed" ? "error" : "info",
       actor: SCHEDULER_ACTOR,
+      ...(row.applicationId ? { applicationId: row.applicationId } : {}),
     });
   }
 
   private async execute(row: Row): Promise<string | void> {
     const payload = JSON.parse(row.payload) as { message?: string; command?: string; keep?: number; includeServers?: boolean; encrypted?: boolean; includeBackupHistory?: boolean; olderThanDays?: number; warnSeconds?: number };
+    if (row.applicationId) return this.executeApplication(row.applicationId, row.action);
     const sid = row.serverId!;
     const running = () => this.servers.agent.isRunning(sid);
     switch (row.action) {
       case "application-backup":
-        if (this.appBackups.progress().running) return "SKIP:another application backup is already running";
+        if (this.appBackups.progress().running) return "SKIP:another CraftPanel backup is already running";
         return `Created ${await this.appBackups.run(payload.includeServers ?? true, SCHEDULER_ACTOR, { id: row.id, keep: payload.keep ?? 7 }, { encrypted: payload.encrypted, includeBackupHistory: payload.includeBackupHistory })}`;
       case "start":
         if (running()) return "SKIP:already running";
@@ -255,6 +267,17 @@ export class ScheduleService {
       default:
         throw new Error(`Unknown action ${row.action}`);
     }
+  }
+
+  private async executeApplication(id: string, action: string): Promise<string | void> {
+    const { service, backups } = this.applications;
+    if (!(await service.enabled())) return "SKIP:applications are switched off";
+    if (service.isBusy(id)) return "SKIP:something else is happening to it";
+    const running = service.running(id);
+    if (action === "backup") return void (await backups.create(id, "scheduled", SCHEDULER_ACTOR));
+    if (action === "start") return running ? "SKIP:already running" : service.startApplication(id, SCHEDULER_ACTOR);
+    if (!running) return "SKIP:not running";
+    return action === "stop" ? service.stopApplication(id, SCHEDULER_ACTOR) : service.restartApplication(id, SCHEDULER_ACTOR);
   }
 
   stop() {

@@ -46,6 +46,14 @@ export const AREAS = {
     ],
     exclude: ["packages/ui/"],
   },
+  // Hosted applications on a real Docker Engine: the packages and pages they are made of, and what installs their service.
+  applications: {
+    include: ["apps/api/", "apps/web/src/components/applications/", "apps/web/src/app/application/", "apps/web/src/app/applications/", "packages/",
+      "deploy/install.sh", "deploy/craftpanel-containers.service", "deploy/craftpanel.service", "tests/e2e-applications/", "playwright.config.ts",
+      "scripts/real-tests/applications.mjs", "scripts/real-tests/applications-service.mjs", "scripts/real-tests/run.sh",
+      "scripts/real-tests/installer-fixtures.mjs", "scripts/real-tests/client.mjs", ...ROOT_BUILD],
+    exclude: ["packages/ui/"],
+  },
   // The website builds from its own folder and the shared UI package.
   site: {
     include: ["apps/site/", "packages/ui/", "vitest.config.ts", ...ROOT_BUILD],

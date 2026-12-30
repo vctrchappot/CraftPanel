@@ -1,7 +1,9 @@
 import { Badge, cn } from "@craftpanel/ui";
-import type { ServerStatus } from "@craftpanel/shared";
+import type { ApplicationStatus, ServerStatus } from "@craftpanel/shared";
 
-const META: Record<ServerStatus, { label: string; dot: string; variant: "success" | "warning" | "danger" | "default" | "info" }> = {
+type Meta = { label: string; dot: string; variant: "success" | "warning" | "danger" | "default" | "info" };
+
+const META: Record<ServerStatus, Meta> = {
   unknown: { label: "Connection lost", dot: "bg-status-stopped", variant: "warning" },
   running: { label: "Running", dot: "bg-status-running", variant: "success" },
   starting: { label: "Starting", dot: "bg-status-starting animate-pulse", variant: "warning" },
@@ -12,6 +14,32 @@ const META: Record<ServerStatus, { label: string; dot: string; variant: "success
   installing: { label: "Installing", dot: "bg-status-starting animate-pulse", variant: "info" },
   orphaned: { label: "Detached", dot: "bg-status-starting", variant: "warning" },
 };
+
+/** Applications in the same colours: what waits is amber, what needs attention is red. */
+const APP_META: Record<ApplicationStatus, Meta> = {
+  unknown: META.unknown,
+  running: META.running,
+  starting: META.starting,
+  stopping: META.stopping,
+  stopped: META.stopped,
+  deploying: { label: "Setting up", dot: "bg-status-starting animate-pulse", variant: "info" },
+  unhealthy: { label: "Not healthy", dot: "bg-status-crashed", variant: "danger" },
+  failed: { label: "Failed", dot: "bg-status-crashed", variant: "danger" },
+};
+
+export function ApplicationDot({ status, className }: { status: ApplicationStatus; className?: string }) {
+  return <span className={cn("inline-block size-2 shrink-0 rounded-full", APP_META[status].dot, className)} aria-hidden />;
+}
+
+export function ApplicationBadge({ status }: { status: ApplicationStatus }) {
+  const m = APP_META[status];
+  return (
+    <Badge variant={m.variant}>
+      <ApplicationDot status={status} className="size-1.5" />
+      {m.label}
+    </Badge>
+  );
+}
 
 export function StatusDot({ status, className }: { status: ServerStatus; className?: string }) {
   return <span className={cn("inline-block size-2 shrink-0 rounded-full", META[status].dot, className)} aria-hidden />;

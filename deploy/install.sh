@@ -11,6 +11,9 @@
 #   --version X.Y.Z   CRAFTPANEL_INSTALL_VERSION  install this release instead of the latest
 #   --archive FILE    CRAFTPANEL_ARCHIVE          install a downloaded craftpanel-vX.Y.Z.tar.gz
 #   --port N          CRAFTPANEL_PORT             dashboard port (default 8080)
+#   --with-applications                           also host applications in containers (needs Docker Engine
+#                                                 with Compose; remembered for later updates)
+#   --without-applications                        remove that again; the applications are stopped, their data stays
 #   --uninstall                                   remove the service and app, keep all data
 #                     CRAFTPANEL_GAME_ACCOUNTS    game accounts to provide, one per server (default 32)
 #
@@ -31,6 +34,9 @@ CONFIG_DIR=/etc/craftpanel
 ENV_FILE=$CONFIG_DIR/craftpanel.env
 UNIT_FILE=/etc/systemd/system/craftpanel.service
 RUNTIME_UNIT=/etc/systemd/system/craftpanel-runtime.service
+CONTAINERS_UNIT=/etc/systemd/system/craftpanel-containers.service
+CONTAINERS_USER=craftpanel-containers
+CONTAINERS_ENV=$CONFIG_DIR/containers.env
 SERVICE_USER=craftpanel
 UPDATE_DIR=$DATA_DIR/update
 LOG_DIR=/var/log/craftpanel
@@ -80,18 +86,20 @@ write_result() {
 
 # Everything runs inside main, so a partially downloaded script does nothing.
 main() {
-  local version=${CRAFTPANEL_INSTALL_VERSION:-} archive=${CRAFTPANEL_ARCHIVE:-} port=${CRAFTPANEL_PORT:-} uninstall=false from_dashboard=false checkout="" allow_runtime_restart=false
+  local version=${CRAFTPANEL_INSTALL_VERSION:-} archive=${CRAFTPANEL_ARCHIVE:-} port=${CRAFTPANEL_PORT:-} uninstall=false from_dashboard=false checkout="" allow_runtime_restart=false applications=""
   while (($#)); do
     case $1 in
       --version) version=${2:?--version needs a value}; shift 2 ;;
       --archive) archive=${2:?--archive needs a file}; shift 2 ;;
       --port) port=${2:?--port needs a value}; shift 2 ;;
+      --with-applications) applications=true; shift ;;
+      --without-applications) applications=false; shift ;;
       --uninstall) uninstall=true; shift ;;
       --from-dashboard) from_dashboard=true; shift ;;
       --checkout) checkout=${2:?--checkout needs the source directory}; shift 2 ;;
       --allow-runtime-restart) allow_runtime_restart=true; shift ;;
-      -h | --help) sed -n '2,23p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"; exit 0 ;;
-      *) die "Unknown option: $1" "Options: --version X.Y.Z, --archive FILE, --port N, --uninstall" ;;
+      -h | --help) sed -n '2,26p' "$0" 2>/dev/null || echo "See https://github.com/$REPO#install"; exit 0 ;;
+      *) die "Unknown option: $1" "Options: --version X.Y.Z, --archive FILE, --port N, --with-applications, --without-applications, --uninstall" ;;
     esac
   done
   version=${version#v}
@@ -114,7 +122,7 @@ main() {
     # The request file lives in CraftPanel's own data folder: remove it (never follow it) and ignore its content.
     as_service rm -rf -- "$UPDATE_DIR/requested"
     trap 'write_result $?' EXIT
-    version="" archive="" port="" checkout=""
+    version="" archive="" port="" checkout="" applications=""
     echo "${D}Update requested from the dashboard on $(date '+%Y-%m-%d %H:%M:%S')${N}"
   fi
   local release_dir=${CRAFTPANEL_RELEASE_DIR:-}
@@ -221,6 +229,19 @@ NODE
   fi
   if id -u "$SERVICE_USER" >/dev/null 2>&1 && [[ -d $effective_data ]]; then as_service rm -f -- "$effective_data/runtime/update-approval.json"; fi
 
+  # Applications stay on once chosen: the unit is the memory, since dashboard updates carry no options.
+  local containers_wanted=false containers_was_active=false containers_enabled=false
+  systemctl is-active --quiet craftpanel-containers 2>/dev/null && containers_was_active=true
+  systemctl is-enabled --quiet craftpanel-containers 2>/dev/null && containers_enabled=true
+  if [[ $applications == true ]]; then
+    [[ -f $src/deploy/craftpanel-containers.service && -f $src/apps/api/dist/containers.js ]] || die "CraftPanel v$version can't host applications." "Install a newer version. Nothing was stopped."
+    check_docker
+    containers_wanted=true
+  elif [[ -z $applications && -f $CONTAINERS_UNIT ]]; then
+    if [[ -f $src/deploy/craftpanel-containers.service ]]; then containers_wanted=true
+    else warn "CraftPanel v$version can't manage applications. They keep running in Docker, without a dashboard."; fi
+  fi
+
   # ---- install ----------------------------------------------------------------------------
   step "Installing CraftPanel v$version to $INSTALL_DIR…"
   validate_data_location
@@ -252,7 +273,7 @@ NODE
   local update_path_enabled=false update_path_active=false
   systemctl is-enabled --quiet craftpanel-update.path 2>/dev/null && update_path_enabled=true
   systemctl is-active --quiet craftpanel-update.path 2>/dev/null && update_path_active=true
-  local -a artifact_paths=("$INSTALL_DIR/README.md" "$INSTALL_DIR/LICENSE" "$INSTALL_DIR/CHANGELOG.md" "$INSTALL_DIR/release.json" "$INSTALL_DIR/install.json" "$INSTALL_DIR/update.sh" "$ENV_FILE" "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT")
+  local -a artifact_paths=("$INSTALL_DIR/README.md" "$INSTALL_DIR/LICENSE" "$INSTALL_DIR/CHANGELOG.md" "$INSTALL_DIR/release.json" "$INSTALL_DIR/install.json" "$INSTALL_DIR/update.sh" "$ENV_FILE" "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT" "$CONTAINERS_UNIT")
   mkdir "$state_dir/startup" || { $was_active && systemctl start craftpanel; die "Could not save startup configuration."; }
   local i
   for i in "${!artifact_paths[@]}"; do
@@ -284,6 +305,11 @@ NODE
     if [[ -f $UNIT_FILE ]]; then
       if $main_enabled; then systemctl enable --quiet craftpanel; else systemctl disable craftpanel 2>/dev/null; fi
     fi
+    if [[ -f $CONTAINERS_UNIT ]]; then
+      if $containers_enabled; then systemctl enable --quiet craftpanel-containers; else systemctl disable craftpanel-containers 2>/dev/null; fi
+    else
+      rm -f /etc/systemd/system/multi-user.target.wants/craftpanel-containers.service
+    fi
     if $update_path_enabled; then systemctl enable --quiet craftpanel-update.path; else systemctl disable --now craftpanel-update.path 2>/dev/null; fi
     $update_path_active && systemctl start craftpanel-update.path
     if ! stop_confirmed; then
@@ -299,6 +325,8 @@ NODE
       fi
       $runtime_was_active && systemctl start craftpanel-runtime
     fi
+    if $containers_was_active; then systemctl restart craftpanel-containers || warn "The container service did not restart; applications keep running in Docker."
+    else systemctl stop craftpanel-containers 2>/dev/null; fi
     if [[ -d $INSTALL_DIR/apps && -f $UNIT_FILE ]]; then
       systemctl reset-failed craftpanel 2>/dev/null || true
       if ! $was_active; then
@@ -344,7 +372,20 @@ NODE
 
   sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel.service" >"$UNIT_FILE"
   sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel-runtime.service" >"$RUNTIME_UNIT"
+  if $containers_wanted; then
+    id -u "$CONTAINERS_USER" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$CONTAINERS_USER"
+    write_containers_env
+    sed "s|^ExecStart=/usr/bin/node |ExecStart=$node |" "$src/deploy/craftpanel-containers.service" >"$CONTAINERS_UNIT"
+  elif [[ -f $CONTAINERS_UNIT ]]; then
+    systemctl disable --now craftpanel-containers 2>/dev/null || true
+    rm -f "$CONTAINERS_UNIT"
+  fi
   systemctl daemon-reload
+  # Never a reason to undo an update: applications run in Docker, and the dashboard says when this service is missing.
+  if $containers_wanted; then
+    systemctl enable --quiet craftpanel-containers
+    systemctl restart craftpanel-containers || warn "The container service did not start; see journalctl -u craftpanel-containers."
+  fi
   systemctl enable --quiet craftpanel-runtime
   if $runtime_changed || ! $runtime_was_active; then systemctl start craftpanel-runtime; fi
   systemctl enable --quiet craftpanel
@@ -356,8 +397,42 @@ NODE
   trap - ERR
   touch "$state_dir/committed"
   prune_recovery_points
+  if [[ $applications == false ]]; then stop_applications; fi
 
   print_summary "$version" "$previous"
+}
+
+# Hosting applications needs Docker Engine with Compose. It is never installed from here: how to get it, and whether
+# to have it at all, is the administrator's decision.
+check_docker() {
+  local more="See https://docs.docker.com/engine/install/ and run this again. Nothing was stopped."
+  command -v docker >/dev/null || die "Applications need Docker Engine, which isn't installed." "$more"
+  docker compose version >/dev/null 2>&1 || die "Applications need Docker Compose (the docker-compose-plugin package)." "$more"
+  docker info >/dev/null 2>&1 || die "Docker isn't running." "Start it with: sudo systemctl enable --now docker. Nothing was stopped."
+  getent group docker >/dev/null || die "This Docker installation has no group \"docker\"." "CraftPanel's container service reaches Docker through that group. $more"
+}
+
+write_containers_env() {
+  [[ -e $CONTAINERS_ENV ]] && return 0
+  cat >"$CONTAINERS_ENV" <<EOF
+# Settings of CraftPanel's container service. Only an administrator can change them, never the dashboard.
+# Apply changes with: sudo systemctl restart craftpanel-containers
+
+# Folders on this computer that applications may use, separated by colons (none by default). Everyone who can create
+# applications can then read and change what is in them.
+#CRAFTPANEL_CONTAINERS_HOST_FOLDERS=/srv/media:/srv/shared
+EOF
+  chmod 600 "$CONTAINERS_ENV"
+}
+
+# Stops the containers this installation started; containers and data stay.
+stop_applications() {
+  command -v docker >/dev/null || return 0
+  local -a ids=()
+  mapfile -t ids < <(docker ps -q --filter "label=site.vctr.craftpanel.instance=$SERVICE_USER" 2>/dev/null)
+  ((${#ids[@]})) || return 0
+  info "Stopping ${#ids[@]} application containers…"
+  docker stop "${ids[@]}" >/dev/null || warn "Some application containers are still running; see: docker ps"
 }
 
 # Every Minecraft server runs under its own account and group. The runtime service is a
@@ -625,6 +700,10 @@ print_summary() {
   info "${D}Update:   sudo $INSTALL_DIR/update.sh${N}"
   info "${D}Logs:     sudo journalctl -u craftpanel -f${N}"
   info "${D}Settings: $ENV_FILE${N}"
+  if [[ -f $CONTAINERS_UNIT ]]; then
+    if systemctl is-active --quiet craftpanel-containers; then info "${D}Applications: on${N}"
+    else warn "Applications are set up, but their service isn't running: sudo journalctl -u craftpanel-containers"; fi
+  fi
   if grep -q "^ExecStart=$INSTALL_DIR/node/bin/node " "$UNIT_FILE"; then
     info "${D}Node.js:  $INSTALL_DIR/node (private copy for CraftPanel)${N}"
   fi
@@ -642,12 +721,20 @@ do_uninstall() {
     stop_confirmed craftpanel-runtime || die "The runtime is still running; uninstall was refused."
     systemctl disable craftpanel-runtime 2>/dev/null || true
   fi
-  rm -f "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT"
+  local had_applications=false
+  if [[ -f $CONTAINERS_UNIT ]]; then
+    had_applications=true
+    systemctl disable --now craftpanel-containers 2>/dev/null || true
+    stop_applications
+  fi
+  rm -f "$UNIT_FILE" "$UPDATE_UNIT" "$UPDATE_PATH_UNIT" "$RUNTIME_UNIT" "$CONTAINERS_UNIT"
   systemctl daemon-reload
+  if id -u "$CONTAINERS_USER" >/dev/null 2>&1; then userdel "$CONTAINERS_USER" 2>/dev/null || true; fi
   rm -rf "$INSTALL_DIR"
   echo "${G}✔${N} CraftPanel was removed. Your data was kept:"
   info "$DATA_DIR  (servers, worlds, backups, accounts)"
   info "$CONFIG_DIR  (service settings)"
+  if $had_applications; then info "Docker volumes and containers of your applications (stopped)"; fi
   info "${D}Delete them too with: sudo rm -rf $DATA_DIR $CONFIG_DIR && sudo userdel $SERVICE_USER${N}"
 }
 

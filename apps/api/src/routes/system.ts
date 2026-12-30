@@ -58,23 +58,27 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
 
   // ---- schedules ------------------------------------------------------------------
 
-  const schedulePermission = (req: FastifyRequest, schedule: Pick<ScheduleInfo, "action" | "serverId">, write = true) =>
-    requirePermission(req, schedule.action === "application-backup" ? "app.configure" : write ? "schedule.manage" : "server.view", schedule.serverId ?? null);
+  const schedulePermission = (req: FastifyRequest, schedule: Pick<ScheduleInfo, "action" | "serverId"> & { applicationId?: string | null }, write = true) =>
+    schedule.applicationId ? requirePermission(req, write ? "application.configure" : "application.view") : requirePermission(req, schedule.action === "application-backup" ? "app.configure" : write ? "schedule.manage" : "server.view", schedule.serverId ?? null);
 
-  app.get<{ Querystring: { serverId?: string } }>("/api/schedules", async (req) => {
+  app.get<{ Querystring: { serverId?: string; applicationId?: string } }>("/api/schedules", async (req) => {
+    if (req.query.applicationId) {
+      requirePermission(req, "application.view");
+      return (await ctx.schedules.list()).filter((x) => x.applicationId === req.query.applicationId);
+    }
     const me = requirePermission(req, "server.view", req.query.serverId || undefined);
-    return (await ctx.schedules.list(req.query.serverId)).filter((x) => canSee(me, x.serverId) && (x.action !== "application-backup" || canAccess(me, "app.configure")));
+    return (await ctx.schedules.list(req.query.serverId)).filter((x) => !x.applicationId && canSee(me, x.serverId) && (x.action !== "application-backup" || canAccess(me, "app.configure")));
   });
   app.post("/api/schedules", async (req) => {
     const input = parse(scheduleSchema, req.body);
-    schedulePermission(req, { action: input.action, serverId: input.serverId ?? null });
+    schedulePermission(req, { action: input.action, serverId: input.serverId ?? null, applicationId: input.applicationId });
     return ctx.schedules.create(input, actorOf(req));
   });
   app.put<{ Params: { id: string } }>("/api/schedules/:id", async (req) => {
     const input = parse(scheduleSchema, req.body);
     // Both the schedule's current server and the one it moves to must be manageable.
     schedulePermission(req, await ctx.schedules.get(req.params.id));
-    schedulePermission(req, { action: input.action, serverId: input.serverId ?? null });
+    schedulePermission(req, { action: input.action, serverId: input.serverId ?? null, applicationId: input.applicationId });
     return ctx.schedules.update(req.params.id, input, actorOf(req));
   });
   app.delete<{ Params: { id: string } }>("/api/schedules/:id", async (req, reply) => {
@@ -220,7 +224,8 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
   app.get("/api/system/diagnostics", async (req) => {
     requirePermission(req, "app.configure");
     const identity = ctx.agent.identity;
-    return deploymentDiagnostics(ctx.config, { transportSecure: isSecureRequest(req, ctx.config) }, { connected: ctx.agent.connected, isolation: identity?.isolation, limits: identity?.limits });
+    const apps = await ctx.applications.state();
+    return deploymentDiagnostics(ctx.config, { transportSecure: isSecureRequest(req, ctx.config) }, { connected: ctx.agent.connected, isolation: identity?.isolation, limits: identity?.limits }, apps.enabled ? apps.engine : undefined);
   });
 
   app.get<{ Querystring: { refresh?: string } }>("/api/updates", async (req) => {
@@ -310,24 +315,27 @@ export async function systemRoutes(app: FastifyInstance, ctx: AppContext) {
 
   // ---- activity & audit -----------------------------------------------------------------
 
-  app.get<{ Querystring: { serverId?: string; limit?: string; before?: string } }>("/api/activity", async (req) => {
+  app.get<{ Querystring: { serverId?: string; applicationId?: string; limit?: string; before?: string } }>("/api/activity", async (req) => {
+    if (req.query.applicationId) requirePermission(req, "application.view");
     const me = requirePermission(req, "server.view", req.query.serverId || undefined);
     return ctx.activity.list({
       serverId: req.query.serverId,
+      applicationId: req.query.applicationId || undefined,
       onlyServers: visibleServerIds(me),
       limit: Number(req.query.limit ?? 100),
       before: req.query.before ? Number(req.query.before) : undefined,
     });
   });
-  // Long operations: running ones first, then the newest. Application-wide jobs (application backups) are for owners.
-  app.get<{ Querystring: { serverId?: string; limit?: string } }>("/api/jobs", async (req) => {
+  // Long operations: running ones first, then the newest. Application-wide jobs (CraftPanel backups) are for owners.
+  app.get<{ Querystring: { serverId?: string; applicationId?: string; limit?: string } }>("/api/jobs", async (req) => {
+    if (req.query.applicationId) requirePermission(req, "application.view");
     const me = requirePermission(req, "server.view", req.query.serverId || undefined);
-    return ctx.jobs.list({ serverId: req.query.serverId || undefined, onlyServers: visibleServerIds(me), app: canAccess(me, "app.configure"), limit: Number(req.query.limit ?? 50) || 50 });
+    return ctx.jobs.list({ serverId: req.query.serverId || undefined, applicationId: req.query.applicationId || undefined, onlyServers: visibleServerIds(me), app: canAccess(me, "app.configure"), applications: canAccess(me, "application.view"), limit: Number(req.query.limit ?? 50) || 50 });
   });
   app.get<{ Params: { id: string } }>("/api/jobs/:id", async (req) => {
     const me = requirePermission(req, "server.view");
     const job = await ctx.jobs.get(req.params.id);
-    if (!job || (job.serverId ? !canSee(me, job.serverId) : !canAccess(me, "app.configure"))) throw notFound("Job");
+    if (!job || (job.applicationId ? !canAccess(me, "application.view") : job.serverId ? !canSee(me, job.serverId) : !canAccess(me, "app.configure"))) throw notFound("Job");
     return job;
   });
   app.get("/api/audit", async (req) => {

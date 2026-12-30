@@ -35,13 +35,14 @@ export class Hub {
   broadcast(msg: WsServerMessage) {
     const data = JSON.stringify(msg);
     const serverId = serverOf(msg);
+    const application = isAboutApplication(msg);
     for (const c of this.clients) {
-      if (serverId !== undefined && !visible(c.access, serverId)) continue;
+      if (application ? !canAccess(c.access, "application.view") : serverId !== undefined && !visible(c.access, serverId)) continue;
       if (c.socket.readyState === 1 && c.socket.bufferedAmount < 8 * 1024 * 1024) c.socket.send(data);
     }
   }
 
-  /** Send to owners only (application backups and other owner-only work). */
+  /** Send to owners only (CraftPanel backups and other owner-only work). */
   toOwners(msg: WsServerMessage) {
     const data = JSON.stringify(msg);
     for (const c of this.clients) if (c.access.role === "owner" && c.socket.readyState === 1 && c.socket.bufferedAmount < 8 * 1024 * 1024) c.socket.send(data);
@@ -78,6 +79,13 @@ export class Hub {
 /** Console lines as this user may see them: players' IP addresses are for people who manage players. */
 export function consoleFor(access: Access, serverId: string, lines: ConsoleLine[]): ConsoleLine[] {
   return canAccess(access, "players.manage", serverId) ? lines : lines.map((l) => ({ ...l, text: maskAddresses(l.text) }));
+}
+
+/** Messages about hosted applications have their own audience; they never fall through to "everyone". */
+function isAboutApplication(msg: WsServerMessage): boolean {
+  if (msg.type === "event") return !!msg.event.applicationId;
+  if (msg.type === "job") return !!msg.job.applicationId;
+  return msg.type.startsWith("application");
 }
 
 /** The server a message is about: an id, null for application-wide events, undefined for neither. */

@@ -190,6 +190,9 @@ importers:
       '@craftpanel/config':
         specifier: workspace:*
         version: link:../../packages/config
+      '@craftpanel/containers':
+        specifier: workspace:*
+        version: link:../../packages/containers
       '@craftpanel/database':
         specifier: workspace:*
         version: link:../../packages/database
@@ -352,6 +355,15 @@ importers:
       '@craftpanel/shared':
         specifier: workspace:*
         version: link:../shared
+
+  packages/containers:
+    dependencies:
+      '@craftpanel/shared':
+        specifier: workspace:*
+        version: link:../shared
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
 
   packages/database:
     dependencies:

@@ -88,6 +88,9 @@ export class SetupRestoreService {
       ctx.schedules.stop();
       ctx.notifications.stop();
       ctx.maps.stop();
+      ctx.applications.stop();
+      ctx.applicationTunnels.reset();
+      await ctx.applicationMonitor.stop();
       await ctx.tunnels.stop(true);
       await ctx.rules.stop();
       await ctx.monitoring.stop();
@@ -126,6 +129,9 @@ export class SetupRestoreService {
         this.activating = false;
         ctx.notifications.start();
         ctx.maps.start();
+        ctx.applications.box.reset();
+        void ctx.applications.start().catch(() => undefined);
+        ctx.applicationMonitor.start();
         await ctx.tunnels.start().catch((error) => result.notes.push(`Tunnels could not start: ${error.message}`));
         await ctx.rules.start().catch((error) => result.notes.push(`Automation could not start: ${error.message}`));
         ctx.monitoring.start();
@@ -135,7 +141,7 @@ export class SetupRestoreService {
     await fsp.rm(path.join(target.root, "setup-token.txt"), { force: true }).catch(() => undefined);
     result.importDir = path.join(target.root, "import");
     result.notes = result.notes.map((note) => note.replaceAll(stage.root, target.root));
-    await ctx.activity.event(null, "app-backup.restored", "Application backup restored during first-run setup").catch((error) => result.notes.push(`The restore event could not be recorded: ${error.message}`));
+    await ctx.activity.event(null, "app-backup.restored", "CraftPanel backup restored during first-run setup").catch((error) => result.notes.push(`The restore event could not be recorded: ${error.message}`));
     await ctx.schedules.boot().catch((error) => result.notes.push(`Schedules could not start: ${error.message}`));
     await ctx.servers.recover().catch((error) => result.notes.push(`Servers could not be prepared: ${error.message}`));
     return result;

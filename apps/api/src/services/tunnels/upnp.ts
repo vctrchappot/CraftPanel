@@ -150,7 +150,7 @@ export class PortMapper {
   }
 }
 
-function explainUpnp(err: unknown, port: number): { message: string; hint: string } {
+export function explainUpnp(err: unknown, port: number): { message: string; hint: string } {
   const code = err instanceof UpnpError ? err.code : "";
   const message = (err as Error).message;
   switch (code) {

@@ -40,7 +40,7 @@ import type { ActivityEvent } from "@craftpanel/shared";
 import { api } from "@/lib/api";
 import { eventStyle, type EventIcon, type EventTone } from "@/lib/activity";
 import { formatDateTime, timeAgo } from "@/lib/format";
-import { useServers } from "@/lib/queries";
+import { useApplications, useServers } from "@/lib/queries";
 import { JobList } from "./jobs";
 
 const EVENT_ICONS: Record<EventIcon, LucideIcon> = {
@@ -112,6 +112,14 @@ export function EventList({ events, showServer, compact }: { events: ActivityEve
                   {" · "}
                 </>
               )}
+              {showServer && e.applicationName && (
+                <>
+                  <Link href={`/application/?id=${e.applicationId}`} className="hover:text-foreground hover:underline">
+                    {e.applicationName}
+                  </Link>
+                  {" · "}
+                </>
+              )}
               {e.actor && <>{e.actor} · </>}
               <span title={formatDateTime(e.createdAt)}>{timeAgo(e.createdAt)}</span>
             </p>
@@ -124,10 +132,15 @@ export function EventList({ events, showServer, compact }: { events: ActivityEve
 
 export function ActivityView() {
   const servers = useServers();
-  const [serverId, setServerId] = React.useState("");
+  const applications = useApplications();
+  // "server:<id>", "application:<id>" or everything.
+  const [scope, setScope] = React.useState("");
+  const [kind, id] = scope.split(":");
+  const serverId = kind === "server" ? id : undefined;
+  const applicationId = kind === "application" ? id : undefined;
   const q = useInfiniteQuery({
-    queryKey: ["activity", "all", serverId],
-    queryFn: ({ pageParam }) => api.get<ActivityEvent[]>(`/api/activity?limit=50${serverId ? `&serverId=${serverId}` : ""}${pageParam ? `&before=${pageParam}` : ""}`),
+    queryKey: ["activity", "all", scope],
+    queryFn: ({ pageParam }) => api.get<ActivityEvent[]>(`/api/activity?limit=50${id ? `&${kind}Id=${id}` : ""}${pageParam ? `&before=${pageParam}` : ""}`),
     initialPageParam: 0,
     getNextPageParam: (last) => (last.length === 50 ? last[last.length - 1].id : undefined),
   });
@@ -138,13 +151,22 @@ export function ActivityView() {
         title="Activity"
         description="Server lifecycle events, backups, configuration changes and scheduled tasks."
         actions={
-          <NativeSelect value={serverId} onChange={(e) => setServerId(e.target.value)} className="w-48" aria-label="Filter by server">
-            <option value="">All servers</option>
+          <NativeSelect value={scope} onChange={(e) => setScope(e.target.value)} className="w-48" aria-label="Filter by server">
+            <option value="">{applications.data?.length ? "Everything" : "All servers"}</option>
             {servers.data?.map((s) => (
-              <option key={s.id} value={s.id}>
+              <option key={s.id} value={`server:${s.id}`}>
                 {s.name}
               </option>
             ))}
+            {!!applications.data?.length && (
+              <optgroup label="Applications">
+                {applications.data.map((a) => (
+                  <option key={a.id} value={`application:${a.id}`}>
+                    {a.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </NativeSelect>
         }
       />
@@ -153,14 +175,14 @@ export function ActivityView() {
           <h2 id="tasks" className="text-sm font-medium">Tasks</h2>
           <p className="text-[13px] text-muted-foreground">Installs, backups and restores with their progress. A task that a restart of CraftPanel cut short says what to do next.</p>
         </div>
-        <JobList serverId={serverId || undefined} showServer={!serverId} />
+        <JobList serverId={serverId} applicationId={applicationId} showServer={!scope} />
       </section>
       <h2 className="text-sm font-medium">Events</h2>
       {q.isLoading ? (
         <Skeleton className="h-64 rounded-lg" />
       ) : events.length ? (
         <Panel>
-          <EventList events={events} showServer={!serverId} />
+          <EventList events={events} showServer={!scope} />
           {q.hasNextPage && (
             <div className="border-t border-border p-3 text-center">
               <Button variant="ghost" size="sm" onClick={() => q.fetchNextPage()} loading={q.isFetchingNextPage}>

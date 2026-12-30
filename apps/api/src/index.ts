@@ -2,7 +2,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CRAFTPANEL_VERSION } from "@craftpanel/shared";
+import { DockerEngine, EngineClient, EngineError } from "@craftpanel/containers";
+import { CRAFTPANEL_VERSION, type ApplicationsState } from "@craftpanel/shared";
 import { RuntimeClient } from "@craftpanel/server-runtime";
 import { importApplicationBackup } from "./app-restore";
 import { dashboardUrls } from "@craftpanel/network";
@@ -17,6 +18,22 @@ const style = (code: string) => (s: string) => (tty ? `\u001b[${code}m${s}\u001b
 const bold = style("1");
 const dim = style("2");
 const cyan = style("36");
+
+/** For `doctor`: Docker as applications see it, or nothing when this installation hosts none. */
+async function probeContainers(config: AppConfig): Promise<ApplicationsState["engine"] | undefined> {
+  const c = config.containers;
+  if (!c) return undefined;
+  const engine = "docker" in c ? new DockerEngine({ socket: c.docker, cli: c.cli, instance: "doctor" }) : new EngineClient(c.service);
+  const none = { version: null, architecture: null, limits: false, hostFolders: [] };
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const info = await Promise.race([engine.info(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new EngineError("timeout", "The container service doesn't answer")), 5000); })]);
+    return { connected: true, ...info, problem: null, hint: null };
+  } catch (err) {
+    if (err instanceof EngineError && err.code === "no_service") return undefined;
+    return { connected: false, ...none, problem: (err as Error).message, hint: err instanceof EngineError ? (err.hint ?? null) : null };
+  } finally { clearTimeout(timer); }
+}
 
 function banner(config: AppConfig, setupToken: string | null): string {
   // VM/container adapters (WSL, Hyper-V, Docker…) are rarely what you want to share; the dashboard lists them all.
@@ -52,7 +69,7 @@ async function main() {
     await probe.connect().catch(() => undefined);
     const runtime = { connected: probe.connected, ...probe.identity };
     await probe.disconnect();
-    const report = await deploymentDiagnostics(config, undefined, runtime);
+    const report = await deploymentDiagnostics(config, undefined, runtime, await probeContainers(config));
     if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
     else for (const check of report.checks) console.log(`${check.status.toUpperCase().padEnd(7)} ${check.message}${check.hint ? `\n        ${check.hint}` : ""}`);
     process.exitCode = report.ok ? 0 : 1;
@@ -102,10 +119,14 @@ async function main() {
   await ctx.backups.recover();
   await ctx.servers.recover();
   await ctx.jobs.recover();
+  await ctx.applicationBackups.recover();
   await ctx.schedules.boot();
   await ctx.updates.recordStartup(async (kind, message, level) => void (await ctx.activity.event(null, kind, message, { level }))).catch(() => undefined);
   ctx.notifications.start();
   ctx.maps.start();
+  // Docker may be slow or away; the dashboard doesn't wait for it.
+  void ctx.applications.start().catch((err) => app.log.warn(`Applications could not start: ${(err as Error).message}`));
+  ctx.applicationMonitor.start();
   await ctx.tunnels.start().catch((err) => app.log.warn(`Tunnels could not start: ${(err as Error).message}`));
   await ctx.rules.start();
   ctx.monitoring.start();
@@ -140,6 +161,9 @@ async function main() {
     ctx.schedules.stop();
     ctx.notifications.stop();
     ctx.maps.stop();
+    ctx.applications.stop();
+    ctx.applicationTunnels.reset();
+    await ctx.applicationMonitor.stop();
     await ctx.tunnels.stop();
     await ctx.rules.stop();
     await ctx.monitoring.stop();

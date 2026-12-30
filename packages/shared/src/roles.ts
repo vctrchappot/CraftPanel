@@ -28,6 +28,16 @@ export const PERMISSIONS = {
   "schedule.manage": "admin",
   "network.manage": "admin",
   "audit.view": "admin",
+  "application.view": "viewer",
+  "application.control": "operator", // start / stop / restart
+  "application.logs": "operator", // applications often print credentials
+  "application.backup": "operator",
+  "application.create": "admin",
+  "application.configure": "admin",
+  "application.expose": "admin", // reachable from the network or the internet
+  "application.restore": "admin",
+  "application.delete": "admin",
+  "registry.manage": "owner",
   "users.manage": "owner",
   "app.configure": "owner",
 } as const satisfies Record<string, Role>;
@@ -64,7 +74,11 @@ export type ServerRole = (typeof SERVER_ROLES)[number];
 export type ServerScope = "all" | "selected";
 
 /** Permissions that concern one server; everything else is application-wide. */
-const APP_PERMISSIONS = new Set<Permission>(["server.create", "audit.view", "users.manage", "app.configure"]);
+const APP_PERMISSIONS = new Set<Permission>([
+  "server.create", "audit.view", "users.manage", "app.configure", "registry.manage",
+  "application.view", "application.control", "application.logs", "application.backup", "application.create",
+  "application.configure", "application.expose", "application.restore", "application.delete",
+]);
 
 export function isServerPermission(permission: Permission): boolean {
   return !APP_PERMISSIONS.has(permission);

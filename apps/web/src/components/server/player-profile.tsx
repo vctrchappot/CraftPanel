@@ -25,7 +25,7 @@ import { useAction } from "@/lib/queries";
 import { formatDate, formatDateTime, formatDistance, formatNumber, formatPlaytime, timeAgo } from "@/lib/format";
 import { advancementName, mainKiller, playerInsights, travelDistances } from "@/lib/player-insights";
 import { eventStyle } from "@/lib/activity";
-import { CopyButton } from "./workspace";
+import { CopyButton } from "../copy-button";
 import { BarList, Card, DailyBars, Heatmap, Hearts, ItemIconsProvider, ItemSlot, KpiGrid, Pips, SlotGrid } from "./player-charts";
 import { LiveTag, PlayerAvatar, Row } from "./player-parts";
 import { PlayerActions } from "./player-actions";

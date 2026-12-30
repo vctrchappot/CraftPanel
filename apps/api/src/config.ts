@@ -15,6 +15,7 @@ export const PROFILES = {
   proxy: { host: "127.0.0.1", web: true, secureCookies: true, trustProxy: true, summary: "behind an HTTPS reverse proxy on this machine" },
   headless: { host: "127.0.0.1", web: false, secureCookies: false, trustProxy: false, summary: "API only, no web dashboard" },
 } as const;
+export const DEFAULT_CONTAINERS_SOCKET = "/run/craftpanel-containers/control.sock";
 export type ProfileName = keyof typeof PROFILES;
 
 export interface AppConfig {
@@ -36,6 +37,8 @@ export interface AppConfig {
   /** Browser-facing origin, independent of the internal listener. No path prefixes. */
   publicUrl: string | null;
   webDir: string | null;
+  /** How hosted applications reach Docker: the container service's socket or, in development, Docker's own. */
+  containers?: { service: string } | { docker: string; cli?: string };
   sessionTtlMs: number;
   logLevel: string;
   /** Allow anyone to complete first-run setup without the setup token (loopback-only installs). */
@@ -117,6 +120,7 @@ export function loadConfig(env = process.env, argv: string[] = []): AppConfig {
     trustProxy,
     publicUrl,
     webDir: env.CRAFTPANEL_WEB_DIR ?? null,
+    containers: env.CRAFTPANEL_DOCKER_SOCKET ? { docker: env.CRAFTPANEL_DOCKER_SOCKET, cli: env.CRAFTPANEL_DOCKER_CLI } : { service: env.CRAFTPANEL_CONTAINERS_SOCKET ?? DEFAULT_CONTAINERS_SOCKET },
     sessionTtlMs: sessionHours * 3600_000,
     logLevel: env.CRAFTPANEL_LOG_LEVEL ?? "info",
     // A loopback listener behind a proxy can still be exposed to the whole internet.

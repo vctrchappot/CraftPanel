@@ -10,7 +10,7 @@ import { parse } from "../validate";
 import { AppError } from "@craftpanel/shared";
 import { createRestoreWorkspace } from "../setup-restore-transaction";
 
-/** Application backups hold password hashes and API keys: owners only (`app.configure`). */
+/** CraftPanel backups hold password hashes and API keys: owners only (`app.configure`). */
 export async function appBackupRoutes(app: FastifyInstance, ctx: AppContext) {
   // Like owner creation, this is protected by first-run state, Origin and the host's setup token.
   app.post("/api/auth/restore", { config: { rateLimit: { max: 3, timeWindow: "1 minute" } } }, async (req, reply) => {
@@ -33,7 +33,7 @@ export async function appBackupRoutes(app: FastifyInstance, ctx: AppContext) {
         } else if (part.fieldname === "passphrase") passphrase = parse(z.string().max(1024), part.value) || undefined;
         else throw new AppError(400, "bad_request", "Unknown restore field");
       }
-      if (!received) throw new AppError(400, "bad_request", "Choose an application backup file");
+      if (!received) throw new AppError(400, "bad_request", "Choose a CraftPanel backup file");
       const result = ctx.setup.start(file, work, passphrase, release);
       started = true;
       return reply.code(202).send(result);

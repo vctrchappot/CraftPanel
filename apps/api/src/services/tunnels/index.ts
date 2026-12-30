@@ -63,6 +63,11 @@ export class TunnelService {
   readonly upnp: PortMapper;
   readonly bedrock: BedrockService;
   readonly addons: AddonTunnels;
+  readonly hooks = {
+    /** Others claim their tunnels here, before those nobody wants are closed. */
+    sync: [] as (() => Promise<void>)[],
+    relayChanged: [] as (() => Promise<void>)[],
+  };
   private external: ExternalChecker;
   private d: TunnelDeps;
   private stopped = true;
@@ -100,6 +105,9 @@ export class TunnelService {
     });
   }
 
+  /** Tunnel programs, shared with the hosted applications. */
+  get processes() { return this.d.processes; }
+
   async start() {
     this.stopped = false;
     // Otherwise the connection event does it.
@@ -114,6 +122,7 @@ export class TunnelService {
     await this.ssh.sync(rows);
     this.upnp.sync(rows);
     await this.addons.sync(rows);
+    for (const hook of this.hooks.sync) await hook().catch(() => undefined);
     await this.d.processes.closeUnclaimed();
   }
 
@@ -328,6 +337,7 @@ export class TunnelService {
 
   async setVps(vps: VpsConfig | null, actor: Actor) {
     await this.ssh.setVps(vps);
+    for (const hook of this.hooks.relayChanged) await hook().catch(() => undefined);
     await this.d.activity.audit(actor, vps ? "tunnel.vps_set" : "tunnel.vps_removed", null, vps ? { host: vps.host, user: vps.user } : undefined);
   }
 

@@ -33,12 +33,12 @@ Restarting the dashboard never stops Minecraft. Restarting the **runtime** saves
 
 ## Tasks after a restart
 
-**Activity → Tasks** lists the long operations: installations (also after a software or version change), server backups, restores and application backups. Each shows its progress while it runs and its result afterwards. Owners also see application backups there; other users see tasks of the servers they can see. Tasks are kept for 30 days.
+**Activity → Tasks** lists the long operations: installations (also after a software or version change), server backups, restores and CraftPanel backups. Each shows its progress while it runs and its result afterwards. Owners also see CraftPanel backups there; other users see tasks of the servers they can see. Tasks are kept for 30 days.
 
 If the dashboard stops while a task runs (an update, a crash, a reboot), the task resumes or ends cleanly when it starts again:
 
 - An **installation** resumes on its own, once, and is marked **Resumed after a restart**. If it is cut short a second time, it is marked interrupted; retry it from the server's page.
-- A **server backup** or an **application backup** is marked interrupted. Its unfinished file is removed; start it again.
+- A **server backup** or a **CraftPanel backup** is marked interrupted. Its unfinished file is removed; start it again.
 - A **restore** is marked interrupted. The server's files may be incomplete, so restore the same backup again, or the safety copy taken just before it (**pre-restore** under Backups), before starting the server.
 
 ## Stopping everything
@@ -47,7 +47,7 @@ If the dashboard stops while a task runs (an update, a crash, a reboot), the tas
 
 ## Backing up CraftPanel
 
-Server backups protect your worlds. To back up the panel itself (accounts, settings, schedules, all servers), create an **Application backup** under **Settings → Backups** and download it. It works while CraftPanel runs and needs no copying of files by hand.
+Server backups protect your worlds. To back up the panel itself (accounts, settings, schedules, all servers), create a **CraftPanel backup** under **Settings → Backups** and download it. It works while CraftPanel runs and needs no copying of files by hand.
 
 If you prefer to copy files yourself:
 
@@ -59,7 +59,7 @@ Copying only the database file while CraftPanel runs can miss recent changes.
 
 ## Moving CraftPanel to another computer
 
-1. On the old computer, create an application backup **with server files and worlds** (Settings → Backups) and download it.
+1. On the old computer, create a CraftPanel backup **with server files and worlds** (Settings → Backups) and download it.
 2. Install CraftPanel on the new computer. On its welcome screen, choose **Restore a backup instead**, upload the file and enter its passphrase if encrypted. A network installation also asks for the setup token from the log or `setup-token.txt`.
 3. Wait for restoration, then choose **Sign in with the restored account**. Use your old account and two-factor sign-in. Servers download their game files again and start if they had automatic start.
 

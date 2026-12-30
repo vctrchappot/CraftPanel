@@ -8,7 +8,7 @@ import { api, errorMessage } from "@/lib/api";
 import { useCan } from "@/lib/auth";
 import { useAction, useServers } from "@/lib/queries";
 import { formatDateTime } from "@/lib/format";
-import { CopyButton } from "./server/workspace";
+import { CopyButton } from "./copy-button";
 
 export interface UpdateResult {
   ok: boolean;
